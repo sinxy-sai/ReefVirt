@@ -75,6 +75,18 @@ func (h *Host) route(r *http.Request, b []byte) (any, int, error) {
 		}
 		return struct{}{}, 200, nil
 	case "POST":
+		if op == "ingress" {
+			var request struct {
+				Ingress *Ingress `json:"ingress"`
+			}
+			if json.Unmarshal(b, &request) != nil {
+				return nil, 400, errors.New("invalid ingress")
+			}
+			if err := h.updateIngress(d, request.Ingress); err != nil {
+				return nil, 409, err
+			}
+			return d.view(), 200, nil
+		}
 		if op == "migrate" {
 			var req struct{ Target string }
 			if json.Unmarshal(b, &req) != nil {

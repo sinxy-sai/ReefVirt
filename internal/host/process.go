@@ -39,8 +39,10 @@ type port struct {
 	rx, tx  atomic.Uint64
 }
 type bridge struct {
-	mu    sync.Mutex
-	ports map[*port]bool
+	fabric *fabric
+	mesh   *mesh
+	mu     sync.Mutex
+	ports  map[*port]bool
 }
 
 func (b *bridge) attach(segment string, stream bool) (*port, *os.File, error) {
@@ -81,19 +83,28 @@ func (b *bridge) forward(p *port) {
 			return
 		}
 		p.tx.Add(uint64(n))
-		b.mu.Lock()
-		var peers []*port
-		for q := range b.ports {
-			if q != p && q.segment == p.segment {
-				peers = append(peers, q)
-			}
+		b.deliver(p, p.segment, buf[:n])
+		if b.mesh != nil {
+			b.mesh.send(p.segment, buf[:n])
 		}
-		b.mu.Unlock()
-		for _, q := range peers {
-			q.conn.SetWriteDeadline(time.Now().Add(time.Millisecond))
-			if sent, err := q.conn.Write(buf[:n]); err == nil {
-				q.rx.Add(uint64(sent))
-			}
+		if b.fabric != nil {
+			b.fabric.send(p.segment, buf[:n])
+		}
+	}
+}
+func (b *bridge) deliver(p *port, segment string, frame []byte) {
+	b.mu.Lock()
+	var peers []*port
+	for q := range b.ports {
+		if q != p && q.segment == segment {
+			peers = append(peers, q)
+		}
+	}
+	b.mu.Unlock()
+	for _, q := range peers {
+		q.conn.SetWriteDeadline(time.Now().Add(time.Millisecond))
+		if sent, err := q.conn.Write(frame); err == nil {
+			q.rx.Add(uint64(sent))
 		}
 	}
 }
@@ -220,7 +231,9 @@ func (h *Host) boot(d *domain, dir string, incoming bool) error {
 	if d.x86() {
 		qmp, d.Accelerator, err = openMonitor(control)
 		if err == nil && !incoming {
-			err = qmp.run("cont", nil, nil)
+			if err = qmp.forward(d.Ingress, true); err == nil {
+				err = qmp.run("cont", nil, nil)
+			}
 		}
 	} else {
 		err = confirm(control, 'R', 10*time.Second)
@@ -362,6 +375,12 @@ func (h *Host) Close() error {
 		if d.proc != nil {
 			h.stop(d)
 		}
+	}
+	if h.lan.mesh != nil {
+		h.lan.mesh.close()
+	}
+	if h.lan.fabric != nil {
+		h.lan.fabric.close()
 	}
 	return h.lock.Close()
 }
