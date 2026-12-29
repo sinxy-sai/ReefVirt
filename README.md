@@ -1,0 +1,85 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/ReefVirt-Dark.svg">
+    <img src="assets/ReefVirt-Light.svg" width="132" alt="ReefVirt">
+  </picture>
+</p>
+
+# ReefVirt
+
+ReefVirt 是单台 Linux 计算节点的虚拟机管理服务。它通过私有 Unix 套接字接受 [ShoalStack](https://github.com/sinxy-sai/ShoalStack) 或 `reefctl` 的请求，为每台虚拟机启动一个 [MinnowVM](https://github.com/sinxy-sai/MinnowVM) 进程。管理服务、命令行与网络转发均使用 Go 标准库。
+
+## 从命令行启动一台虚拟机
+
+需要 Linux、Go 1.23 以上、Make、C++20 编译器。下例假定两个仓库位于同一父目录。首批 PR 合并前，请在两个仓库中检出 `feature/first-release` 分支。
+
+```bash
+make -C ../MinnowVM
+make
+mkdir -p state-images
+cp ../MinnowVM/build/harbor.bin state-images/
+bin/reefvirtd -vm ../MinnowVM/build/minnowvm -images state-images -state state
+```
+
+在同一目录打开第二个终端。
+
+```bash
+bin/reefctl define examples/domain.json
+bin/reefctl start coral
+bin/reefctl list
+bin/reefctl send coral 'hello #'
+bin/reefctl console coral
+bin/reefctl pause coral
+bin/reefctl resume coral
+bin/reefctl stop coral
+bin/reefctl snapshot coral
+```
+
+首次启动会收到 `hello 1`。再次启动后发送 `#` 应看到计数增加。关机后可运行 `bin/reefctl restore coral` 恢复快照。使用 `bin/reefctl -socket PATH list` 连接其他实例。
+
+## 管理模型
+
+| 模块 | 行为 |
+| --- | --- |
+| 定义 | [示例 JSON](examples/domain.json) 给出名称、ID、项目、网络、镜像、内存与磁盘。定义原子发布，服务重启后重新加载为关机状态 |
+| 容量 | 默认 8 个运行槽位、1024 MiB RAM、4096 MiB 逻辑磁盘。通过 `-slots`、`-memory` 和 `-storage` 调整。暂停保留资源，关机释放内存和槽位 |
+| 磁盘 | 每台实例有独立的稀疏 raw 数据盘，容量 1 至 1024 MiB。关机时可原子替换一份完整快照，快照按同等容量计入存储。请为临时复制保留物理磁盘空间 |
+| 网络 | 每个子进程通过继承的 Unix 数据报端口接入虚拟交换网络。仅同一节点、同一项目、同一网络的其他端口收到帧。最大帧长 1536 B，拥塞时可丢包 |
+| 控制台 | 保留最近 64 KiB 输出。输入请求最多 1024 字节，队列满时拒绝写入。日志位于内存中，主机服务退出时清空 |
+| 镜像 | `.bin` 为原始程序，`.linux` 传入 `console=ttyS0 rdinit=/bin/sh`。仅使用可信 RV32IMA 客机，镜像文件名区分大小写，禁止路径或符号链接 |
+
+`start` 表示模拟器进程已创建。客机完成引导后才会出现串口提示符。`pause` 与 `resume` 暂停和继续宿主进程。`stop` 与 `restart` 为强制操作，未落盘数据可能丢失。正常退出转为 `stopped`，模拟器出错转为 `error`。删除关机实例时一并删除数据盘及快照。停止管理服务会结束它的客机，保留磁盘和定义。
+
+## HTTP v1
+
+套接字默认为 `state/reef.sock`。文件系统权限就是授权边界，持有访问权的用户可管理该节点的所有项目。仅将它交给可信操作员和控制平面。
+
+```bash
+curl --unix-socket state/reef.sock http://reef/v1/host
+curl --unix-socket state/reef.sock -X PUT --data-binary @state-images/harbor.bin \
+  http://reef/v1/images/second.bin
+```
+
+| 方法和路径 | 语义 |
+| --- | --- |
+| `GET /v1/host` | 返回节点容量、镜像清单、域状态、CPU 时间与端口字节计数 |
+| `PUT /v1/images/{name}` | 原始字节流，4 B 至 64 MiB，返回 SHA-256。禁止替换已有文件 |
+| `POST /v1/domains` | 接受定义，分配数据盘，初始状态 `stopped` |
+| `GET /v1/domains/{id}` | 域详情 |
+| `POST /v1/domains/{id}/{action}` | `start`、`pause`、`resume`、`restart`、`stop`、`snapshot`、`restore` |
+| `GET /v1/domains/{id}/console` | 返回 `{"text":"…"}` |
+| `POST /v1/domains/{id}/console` | 发送 `{"text":"uname -a\r"}` |
+| `DELETE /v1/domains/{id}` | 删除非运行实例 |
+
+## 测试
+
+```bash
+make test
+make integration MINNOW=../MinnowVM
+```
+
+`make test` 运行 Go 竞态检测与静态检查。`make integration` 额外启动三台真实客机，验证资源上限、暂停、恢复、重启、持久磁盘和跨项目网络隔离。需要允许创建 Unix 套接字的环境。
+
+当前实现采用本项目的 HTTP 接口与 MinnowVM 驱动，未提供 libvirt ABI、热迁移、跨主机覆盖网或不可信多租户沙箱。磁盘和网络依赖客机支持 MinnowVM MMIO 协议。可用同一个专用 Linux 用户运行三层服务，无需 root。
+
+[图标预览](ReefVirt-Preview.png) · [浅色和深色 SVG](assets) · [透明 PNG](png) · [带底色版本](backgrounds)

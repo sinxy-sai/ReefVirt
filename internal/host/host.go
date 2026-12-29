@@ -1,0 +1,265 @@
+// Package host owns virtual machines and exclusive access to a state directory.
+// HTTP handlers serialize transitions. Console pumps and the network switch
+// have their own locks so a full guest pipe never blocks process reaping.
+package host
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+type Config struct {
+	Root, Images, Binary   string
+	Memory, Slots, Storage int
+}
+type Definition struct {
+	ID      string `json:"id"`
+	Project string `json:"project"`
+	Name    string `json:"name"`
+	Image   string `json:"image"`
+	Network string `json:"network"`
+	Memory  int    `json:"memoryMiB"`
+	Disk    int    `json:"diskMiB"`
+}
+type View struct {
+	Definition
+	State    string `json:"state"`
+	PID      int    `json:"pid,omitempty"`
+	Started  int64  `json:"started,omitempty"`
+	Created  int64  `json:"created"`
+	Snapshot bool   `json:"snapshot"`
+	Error    string `json:"error,omitempty"`
+	CPU      uint64 `json:"cpuNs"`
+	Tx       uint64 `json:"txBytes"`
+	Rx       uint64 `json:"rxBytes"`
+}
+type domain struct {
+	View
+	proc *process
+	log  console
+}
+type Host struct {
+	Config
+	mu       sync.Mutex
+	machines map[string]*domain
+	lan      bridge
+	lock     *os.File
+	closing  bool
+}
+
+var name = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$`)
+var imageName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,80}\.(bin|linux)$`)
+
+func validate(d Definition) error {
+	if !name.MatchString(d.ID) || !name.MatchString(d.Project) ||
+		!name.MatchString(d.Name) || !name.MatchString(d.Network) || !imageName.MatchString(d.Image) {
+		return errors.New("invalid identifier or image name")
+	}
+	if d.Memory < 2 || d.Memory > 512 || d.Disk < 1 || d.Disk > 1024 {
+		return errors.New("memory or disk size out of range")
+	}
+	return nil
+}
+func Open(cfg Config) (*Host, error) {
+	if cfg.Slots < 1 || cfg.Memory < 2 || cfg.Storage < 1 {
+		return nil, errors.New("invalid pool capacity")
+	}
+	if err := os.MkdirAll(cfg.Root, 0700); err != nil {
+		return nil, err
+	}
+	lock, err := os.OpenFile(filepath.Join(cfg.Root, ".lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		lock.Close()
+		return nil, errors.New("state already in use")
+	}
+	h := &Host{Config: cfg, machines: map[string]*domain{}, lock: lock}
+	entries, err := os.ReadDir(h.Root)
+	if err != nil {
+		lock.Close()
+		return nil, err
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !name.MatchString(e.Name()) {
+			continue
+		}
+		var v View
+		data, err := os.ReadFile(h.path(e.Name(), "domain.json"))
+		if err != nil || json.Unmarshal(data, &v) != nil || validate(v.Definition) != nil || v.ID != e.Name() {
+			lock.Close()
+			return nil, fmt.Errorf("bad domain on disk: %s", e.Name())
+		}
+		v = View{Definition: v.Definition, Created: v.Created, State: "stopped"}
+		_, err = os.Stat(h.path(v.ID, "checkpoint.raw"))
+		v.Snapshot = err == nil
+		h.machines[v.ID] = &domain{View: v}
+	}
+	return h, nil
+}
+func (h *Host) path(id, file string) string { return filepath.Join(h.Root, id, file) }
+func (h *Host) images() []string {
+	list := []string{}
+	entries, _ := os.ReadDir(h.Images)
+	for _, e := range entries {
+		if imageName.MatchString(e.Name()) && e.Type().IsRegular() {
+			list = append(list, e.Name())
+		}
+	}
+	return list
+}
+func (h *Host) checkImage(d Definition) error {
+	info, err := os.Lstat(filepath.Join(h.Images, d.Image))
+	if err != nil || !info.Mode().IsRegular() || info.Size() < 4 || info.Size() > int64(d.Memory<<20)-65536 {
+		return errors.New("unavailable image or insufficient RAM")
+	}
+	return nil
+}
+
+type Report struct {
+	Memory    int      `json:"memoryMiB"`
+	Slots     int      `json:"slots"`
+	Storage   int      `json:"storageMiB"`
+	UsedRAM   int      `json:"usedMiB"`
+	UsedSlots int      `json:"usedSlots"`
+	UsedDisk  int      `json:"usedDiskMiB"`
+	Images    []string `json:"images"`
+	Domains   []View   `json:"domains"`
+}
+
+func (h *Host) usage() Report {
+	r := Report{Memory: h.Memory, Slots: h.Slots, Storage: h.Storage, Domains: []View{}}
+	for _, d := range h.machines {
+		r.UsedDisk += d.Disk
+		if d.Snapshot {
+			r.UsedDisk += d.Disk
+		}
+		if d.proc != nil {
+			r.UsedRAM += d.Memory
+			r.UsedSlots++
+		}
+	}
+	return r
+}
+func (h *Host) report() Report {
+	r := h.usage()
+	r.Images = h.images()
+	for _, d := range h.machines {
+		r.Domains = append(r.Domains, d.view())
+	}
+	sort.Slice(r.Domains, func(i, j int) bool { return r.Domains[i].ID < r.Domains[j].ID })
+	return r
+}
+
+func (h *Host) define(spec Definition) (*domain, error) {
+	if err := validate(spec); err != nil {
+		return nil, err
+	}
+	if h.machines[spec.ID] != nil {
+		return nil, errors.New("ID already defined")
+	}
+	for _, d := range h.machines {
+		if spec.Project == d.Project && strings.EqualFold(spec.Name, d.Name) {
+			return nil, errors.New("name already in use")
+		}
+	}
+	if err := h.checkImage(spec); err != nil {
+		return nil, err
+	}
+	if spec.Memory > h.Memory || h.usage().UsedDisk+spec.Disk > h.Storage {
+		return nil, errors.New("pool capacity exceeded")
+	}
+	d := &domain{View: View{Definition: spec, Created: time.Now().Unix(), State: "stopped"}}
+	dir, err := os.MkdirTemp(h.Root, ".creating-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	disk, err := os.OpenFile(filepath.Join(dir, "disk.raw"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return nil, err
+	}
+	err = disk.Truncate(int64(spec.Disk) << 20)
+	disk.Close()
+	if err != nil {
+		return nil, err
+	}
+	data, err := json.MarshalIndent(d.View, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	if err = os.WriteFile(filepath.Join(dir, "domain.json"), data, 0600); err != nil {
+		return nil, err
+	}
+	if err = os.Rename(dir, h.path(d.ID, "")); err != nil {
+		return nil, err
+	}
+	h.machines[d.ID] = d
+	return d, nil
+}
+
+func (h *Host) remove(d *domain) error {
+	if d.proc != nil {
+		return errors.New("stop the domain before removing it")
+	}
+	path := h.path(d.ID, "")
+	trash := h.path(".removing-"+d.ID, "")
+	if err := os.Rename(path, trash); err != nil {
+		return err
+	}
+	delete(h.machines, d.ID)
+	return os.RemoveAll(trash)
+}
+func (h *Host) checkpoint(d *domain, restore bool) error {
+	if d.proc != nil {
+		return errors.New("disk operations require a stopped domain")
+	}
+	if restore && !d.Snapshot {
+		return errors.New("no checkpoint")
+	}
+	if !restore && !d.Snapshot && h.usage().UsedDisk+d.Disk > h.Storage {
+		return errors.New("storage pool full")
+	}
+	src, dst := h.path(d.ID, "disk.raw"), h.path(d.ID, "checkpoint.raw")
+	if restore {
+		src, dst = dst, src
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp, err := os.CreateTemp(h.path(d.ID, ""), ".copy-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	n, err := tmp.ReadFrom(in)
+	if err == nil && n != int64(d.Disk)<<20 {
+		err = errors.New("incomplete disk copy")
+	}
+	if err == nil {
+		err = tmp.Sync()
+	}
+	closeErr := tmp.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if err = os.Rename(tmp.Name(), dst); err == nil {
+		d.Snapshot = true
+	}
+	return err
+}

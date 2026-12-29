@@ -1,0 +1,93 @@
+package host
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+)
+
+func (h *Host) Handler() http.Handler {
+	m := http.NewServeMux()
+	m.HandleFunc("PUT /v1/images/{name}", h.importImage)
+	for _, pattern := range []string{"GET /v1/host", "POST /v1/domains", "GET /v1/domains/{id}", "DELETE /v1/domains/{id}", "GET /v1/domains/{id}/console", "POST /v1/domains/{id}/{action}"} {
+		m.HandleFunc(pattern, h.handle)
+	}
+	return m
+}
+
+func (h *Host) handle(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8192))
+	if err != nil {
+		http.Error(w, "invalid request", 400)
+		return
+	}
+	h.mu.Lock()
+	resp, status, err := h.route(r, b)
+	h.mu.Unlock()
+	if err != nil {
+		resp = map[string]string{"error": err.Error()}
+	}
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(resp)
+}
+
+func (h *Host) route(r *http.Request, b []byte) (any, int, error) {
+	if h.closing {
+		return nil, 503, errors.New("host is stopping")
+	}
+	id, op := r.PathValue("id"), r.PathValue("action")
+	if id == "" {
+		if r.Method == "GET" || r.Method == "HEAD" {
+			return h.report(), 200, nil
+		}
+		var spec Definition
+		dec := json.NewDecoder(bytes.NewReader(b))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&spec) != nil || dec.Decode(&struct{}{}) != io.EOF {
+			return nil, 400, errors.New("invalid domain definition")
+		}
+		d, err := h.define(spec)
+		if err != nil {
+			return nil, 409, err
+		}
+		return d.view(), 201, nil
+	}
+	d := h.machines[id]
+	if d == nil {
+		return nil, 404, errors.New("unknown domain")
+	}
+	switch r.Method {
+	case "GET", "HEAD":
+		if r.Pattern == "GET /v1/domains/{id}/console" {
+			return map[string]string{"text": d.log.String()}, 200, nil
+		}
+	case "DELETE":
+		if err := h.remove(d); err != nil {
+			return nil, 409, err
+		}
+		return struct{}{}, 200, nil
+	case "POST":
+		if op == "console" {
+			var v struct {
+				Text string `json:"text"`
+			}
+			if json.Unmarshal(b, &v) != nil || len(v.Text) == 0 || len(v.Text) > 1024 {
+				return nil, 400, errors.New("invalid console input")
+			}
+			if d.State != "running" {
+				return nil, 409, errors.New("domain is not running")
+			}
+			select {
+			case d.proc.input <- v.Text:
+			default:
+				return nil, 429, errors.New("serial input queue full")
+			}
+		} else if err := h.action(d, op); err != nil {
+			return nil, 409, err
+		}
+	}
+	return d.view(), 200, nil
+}

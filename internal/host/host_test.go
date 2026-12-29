@@ -1,0 +1,140 @@
+package host
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func config(t *testing.T) Config {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "test.bin"), []byte("test"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return Config{Root: filepath.Join(dir, "state"), Images: dir, Slots: 4, Memory: 64, Storage: 64, Binary: "/missing"}
+}
+func serve(t *testing.T, c Config) *Host {
+	t.Helper()
+	h, err := Open(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { h.Close() })
+	return h
+}
+func call(t *testing.T, h *Host, method, path, body string, want int) string {
+	t.Helper()
+	r := httptest.NewRequest(method, "/v1/"+path, strings.NewReader(body))
+	w := httptest.NewRecorder()
+	h.Handler().ServeHTTP(w, r)
+	if w.Code != want {
+		t.Fatalf("%s %s: status %d, want %d, %s", method, path, w.Code, want, w.Body)
+	}
+	return w.Body.String()
+}
+func spec(id, project, img string) string {
+	data, _ := json.Marshal(Definition{ID: id, Name: id, Network: "lan", Project: project, Memory: 16, Disk: 1, Image: img})
+	return string(data)
+}
+func TestLifecycle(t *testing.T) {
+	c := config(t)
+	h := serve(t, c)
+	if _, err := Open(c); err == nil {
+		t.Fatal("second writer")
+	}
+	for _, id := range []string{"../a", "", ".", "/etc", "a?x"} {
+		call(t, h, "POST", "domains", spec(id, "team", "test.bin"), 409)
+	}
+	call(t, h, "POST", "domains", spec("a", "team", "../test.bin"), 409)
+	call(t, h, "POST", "domains", spec("a", "team", "test.bin"), 201)
+	call(t, h, "POST", "domains", spec("a", "team", "test.bin"), 409)
+	for _, op := range []string{"pause", "resume", "stop", "restore", "start"} {
+		call(t, h, "POST", "domains/a/"+op, "", 409)
+	}
+	call(t, h, "POST", "domains/a/snapshot", "", 200)
+	disk := h.path("a", "disk.raw")
+	if err := os.WriteFile(disk, []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h.Close()
+	h = serve(t, c)
+	call(t, h, "POST", "domains/a/restore", "", 200)
+	data, err := os.ReadFile(disk)
+	if err != nil || !bytes.Equal(data, make([]byte, 1<<20)) {
+		t.Fatal("bad checkpoint")
+	}
+	call(t, h, "DELETE", "domains/a", "", 200)
+	call(t, h, "GET", "domains/a", "", 404)
+}
+
+func until(t *testing.T, h *Host, id, part string) {
+	t.Helper()
+	end := time.Now().Add(10 * time.Second)
+	for {
+		body := call(t, h, "GET", "domains/"+id+"/console", "", 200)
+		if strings.Contains(body, part) {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("no %q in %s", part, body)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+func TestVM(t *testing.T) {
+	if os.Getenv("MINNOWVM") == "" {
+		t.Skip("set MINNOWVM and IMAGES to run integration tests")
+	}
+	c := config(t)
+	c.Binary = os.Getenv("MINNOWVM")
+	c.Images = os.Getenv("IMAGES")
+	c.Slots = 3
+	h := serve(t, c)
+	for _, id := range []string{"a", "b", "c", "d"} {
+		project := "team"
+		if id == "c" {
+			project = "other"
+		}
+		call(t, h, "POST", "domains", spec(id, project, "harbor.bin"), 201)
+		if id == "d" {
+			call(t, h, "POST", "domains/d/start", "", 409)
+			break
+		}
+		call(t, h, "POST", "domains/"+id+"/start", "", 200)
+		until(t, h, id, "Data disk online")
+	}
+	call(t, h, "POST", "domains/a/console", `{"text":"@"}`, 200)
+	until(t, h, "b", "[network] ping")
+	if strings.Contains(call(t, h, "GET", "domains/c/console", "", 200), "ping") {
+		t.Fatal("project isolation violated")
+	}
+	call(t, h, "DELETE", "domains/a", "", 409)
+	call(t, h, "POST", "domains/a/snapshot", "", 409)
+	for _, op := range []string{"pause", "resume", "restart"} {
+		call(t, h, "POST", "domains/a/"+op, "", 200)
+	}
+	call(t, h, "POST", "domains/a/console", `{"text":"#"}`, 200)
+	until(t, h, "a", " 2")
+	call(t, h, "POST", "domains/a/stop", "", 200)
+}
+
+func TestImport(t *testing.T) {
+	h := serve(t, config(t))
+	call(t, h, "PUT", "images/x.exe", "abcd", 400)
+	call(t, h, "PUT", "images/x.bin", "", 400)
+	reply := call(t, h, "PUT", "images/x.bin", "abcd", 201)
+	if !strings.Contains(reply, "88d4266fd4e6338d") {
+		t.Fatalf("unexpected digest %s", reply)
+	}
+	call(t, h, "PUT", "images/x.bin", "second", 409)
+	data, err := os.ReadFile(filepath.Join(h.Images, "x.bin"))
+	if err != nil || string(data) != "abcd" {
+		t.Fatal("existing file overwritten")
+	}
+}
