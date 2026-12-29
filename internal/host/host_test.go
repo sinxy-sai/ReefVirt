@@ -3,10 +3,12 @@ package host
 import (
 	"bytes"
 	"encoding/json"
+	"net"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -136,5 +138,87 @@ func TestImport(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(h.Images, "x.bin"))
 	if err != nil || string(data) != "abcd" {
 		t.Fatal("existing file overwritten")
+	}
+}
+
+func TestDiskLocksAndReclaim(t *testing.T) {
+	c := config(t)
+	c.Storage = 2
+	h := serve(t, c)
+	call(t, h, "POST", "domains", spec("a", "lab", "test.bin"), 201)
+	call(t, h, "POST", "domains/a/snapshot", "", 200)
+	call(t, h, "POST", "domains", spec("b", "lab", "test.bin"), 409)
+	disk := h.path("a", "disk.raw")
+	f, err := os.Open(disk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range []string{"snapshot", "restore"} {
+		call(t, h, "POST", "domains/a/"+op, "", 409)
+	}
+	call(t, h, "DELETE", "domains/a", "", 409)
+	if err = f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Truncate(disk, 512); err != nil {
+		t.Fatal(err)
+	}
+	call(t, h, "POST", "domains/a/start", "", 409)
+	call(t, h, "POST", "domains/a/snapshot", "", 409)
+	call(t, h, "POST", "domains/a/restore", "", 200)
+	call(t, h, "POST", "domains/a/discard-snapshot", "", 200)
+	call(t, h, "POST", "domains/a/discard-snapshot", "", 409)
+	if _, err = os.Stat(disk); err != nil {
+		t.Fatal("live disk removed")
+	}
+	h.Close()
+	h = serve(t, c)
+	if h.report().UsedDisk != 1 || h.machines["a"].Snapshot {
+		t.Fatal("snapshot quota not released on restart")
+	}
+	call(t, h, "POST", "domains", spec("b", "lab", "test.bin"), 201)
+}
+
+func TestBootRejection(t *testing.T) {
+	bin := os.Getenv("MINNOWVM")
+	if bin == "" {
+		t.Skip("set MINNOWVM to exercise the boot protocol")
+	}
+	c := config(t)
+	c.Binary = bin
+	c.Slots = 1
+	if err := os.WriteFile(filepath.Join(c.Images, "invalid.bin"), []byte{0, 0, 0, 0}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	h := serve(t, c)
+	call(t, h, "POST", "domains", spec("bad", "lab", "invalid.bin"), 201)
+	call(t, h, "POST", "domains/bad/start", "", 409)
+	report := h.report()
+	d := report.Domains[0]
+	if d.State != "error" || d.PID != 0 || report.UsedSlots != 0 || report.UsedRAM != 0 {
+		t.Fatalf("unconfirmed boot exposed as active: %+v", d)
+	}
+	if !strings.Contains(call(t, h, "GET", "domains/bad/console", "", 200), "unhandled trap") {
+		t.Fatal("missing boot diagnostics")
+	}
+	call(t, h, "DELETE", "domains/bad", "", 200)
+}
+
+func TestConfirmation(t *testing.T) {
+	for _, ack := range []byte{'R', 'X', 0} {
+		a, b := net.Pipe()
+		if ack != 0 {
+			go b.Write([]byte{ack})
+		}
+		err := confirm(a, 'R', 100*time.Millisecond)
+		a.Close()
+		b.Close()
+		if (err == nil) != (ack == 'R') {
+			t.Fatalf("ack %q: %v", ack, err)
+		}
 	}
 }

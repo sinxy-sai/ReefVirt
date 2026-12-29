@@ -97,11 +97,12 @@ func (b *bridge) detach(p *port) {
 }
 
 type process struct {
-	cmd   *exec.Cmd
-	input chan string
-	done  chan struct{}
-	port  *port
-	err   error
+	cmd     *exec.Cmd
+	control net.Conn
+	input   chan string
+	done    chan struct{}
+	port    *port
+	err     error
 }
 
 func (p *process) pump(w io.WriteCloser) {
@@ -134,37 +135,68 @@ func (h *Host) start(d *domain) error {
 	if err := h.checkImage(d.Definition); err != nil {
 		return err
 	}
+	if err := h.checkDisk(d); err != nil {
+		return err
+	}
 	r := h.usage()
 	if r.UsedRAM+d.Memory > r.Memory || r.UsedSlots >= r.Slots {
 		return errors.New("compute pool full")
 	}
-	port, fd, err := h.lan.attach(d.Project + "/" + d.Network)
+	control, child, err := controlPair()
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if d.proc == nil {
+			control.Close()
+		}
+	}()
+	port, fd, err := h.lan.attach(d.Project + "/" + d.Network)
+	if err != nil {
+		child.Close()
+		return err
+	}
 	defer fd.Close()
-	args := []string{"--managed", "--kernel", filepath.Join(h.Images, d.Image), "--memory", fmt.Sprint(d.Memory), "--disk", h.path(d.ID, "disk.raw"), "--net-fd", "3"}
+	args := []string{"--managed", "--kernel", filepath.Join(h.Images, d.Image), "--memory", fmt.Sprint(d.Memory), "--disk", h.path(d.ID, "disk.raw"), "--net-fd", "3", "--control-fd", "4"}
 	if strings.HasSuffix(d.Image, ".linux") {
 		args = append(args, "--bootargs", "console=ttyS0 rdinit=/bin/sh")
 	}
 	cmd := exec.Command(h.Binary, args...)
-	cmd.ExtraFiles = []*os.File{fd}
+	cmd.ExtraFiles = []*os.File{fd, child}
 	cmd.Env = []string{"LANG=C"}
 	cmd.Dir = h.path(d.ID, "")
 	cmd.Stdout = &d.log
 	cmd.Stderr = &d.log
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
+		child.Close()
 		h.lan.detach(port)
 		return err
 	}
+	d.log.mu.Lock()
+	d.log.data = nil
+	d.log.mu.Unlock()
 	d.log.Write([]byte("\n--- boot ---\n"))
-	if err = cmd.Start(); err != nil {
+	err = cmd.Start()
+	// Drop our copy before reading. Otherwise a failed exec or boot never
+	// delivers EOF to the host.
+	child.Close()
+	if err != nil {
 		stdin.Close()
 		h.lan.detach(port)
 		return err
 	}
-	p := &process{cmd: cmd, port: port, input: make(chan string, 16), done: make(chan struct{})}
+	if err = confirm(control, 'R', 10*time.Second); err != nil {
+		stdin.Close()
+		cmd.Process.Kill()
+		cmd.Wait()
+		h.lan.detach(port)
+		d.State = "error"
+		d.Started = 0
+		d.Error = "MinnowVM did not confirm boot (requires 0.2+): " + err.Error()
+		return errors.New(d.Error)
+	}
+	p := &process{cmd: cmd, control: control, port: port, input: make(chan string, 16), done: make(chan struct{})}
 	d.proc = p
 	d.State = "running"
 	d.Started = time.Now().Unix()
@@ -173,12 +205,14 @@ func (h *Host) start(d *domain) error {
 	go p.pump(stdin)
 	go func() {
 		p.err = cmd.Wait()
+		p.control.Close()
 		h.lan.detach(port)
 		close(p.done)
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if d.proc == p {
 			d.proc = nil
+			d.Started = 0
 			d.State = "stopped"
 			d.PID = 0
 			if p.err != nil {
@@ -201,6 +235,7 @@ func (h *Host) stop(d *domain) error {
 	<-p.done
 	d.proc = nil
 	d.PID = 0
+	d.Started = 0
 	d.State = "stopped"
 	return nil
 }
@@ -217,16 +252,23 @@ func (h *Host) action(d *domain, action string) error {
 		return h.start(d)
 	case "snapshot", "restore":
 		return h.checkpoint(d, action == "restore")
+	case "discard-snapshot":
+		return h.discardSnapshot(d)
 	case "pause", "resume":
-		previous, next, sig := "running", "paused", syscall.SIGSTOP
+		previous, next, op := "running", "paused", byte('P')
 		if action == "resume" {
-			previous, next, sig = "paused", "running", syscall.SIGCONT
+			previous, next, op = "paused", "running", 'C'
 		}
 		if d.proc == nil || d.State != previous {
 			return errors.New("invalid state transition")
 		}
-		if err := d.proc.cmd.Process.Signal(sig); err != nil {
-			return err
+		if err := confirm(d.proc.control, op, 3*time.Second); err != nil {
+			if stopErr := h.stop(d); stopErr != nil {
+				return errors.Join(err, stopErr)
+			}
+			d.State = "error"
+			d.Error = "lost VM control channel: " + err.Error()
+			return errors.New(d.Error)
 		}
 		d.State = next
 		return nil

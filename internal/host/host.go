@@ -212,6 +212,13 @@ func (h *Host) remove(d *domain) error {
 	if d.proc != nil {
 		return errors.New("stop the domain before removing it")
 	}
+	lock, err := h.lockDisk(d)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if lock != nil {
+		defer lock.Close()
+	}
 	path := h.path(d.ID, "")
 	trash := h.path(".removing-"+d.ID, "")
 	if err := os.Rename(path, trash); err != nil {
@@ -220,6 +227,43 @@ func (h *Host) remove(d *domain) error {
 	delete(h.machines, d.ID)
 	return os.RemoveAll(trash)
 }
+
+func (h *Host) checkDisk(d *domain) error {
+	info, err := os.Lstat(h.path(d.ID, "disk.raw"))
+	if err != nil || !info.Mode().IsRegular() || info.Size() != int64(d.Disk)<<20 {
+		return errors.New("missing data disk or unexpected size")
+	}
+	return nil
+}
+
+// Also coordinate with independently running MinnowVM processes. A domain's
+// in-memory state alone does not prove that the file is idle.
+func (h *Host) lockDisk(d *domain) (*os.File, error) {
+	f, err := os.OpenFile(h.path(d.ID, "disk.raw"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, errors.New("disk is in use")
+	}
+	return f, nil
+}
+
+func (h *Host) discardSnapshot(d *domain) error {
+	if d.proc != nil {
+		return errors.New("stop the domain before discarding a snapshot")
+	}
+	if !d.Snapshot {
+		return errors.New("no checkpoint")
+	}
+	if err := os.Remove(h.path(d.ID, "checkpoint.raw")); err != nil {
+		return err
+	}
+	d.Snapshot = false
+	return nil
+}
+
 func (h *Host) checkpoint(d *domain, restore bool) error {
 	if d.proc != nil {
 		return errors.New("disk operations require a stopped domain")
@@ -230,15 +274,26 @@ func (h *Host) checkpoint(d *domain, restore bool) error {
 	if !restore && !d.Snapshot && h.usage().UsedDisk+d.Disk > h.Storage {
 		return errors.New("storage pool full")
 	}
-	src, dst := h.path(d.ID, "disk.raw"), h.path(d.ID, "checkpoint.raw")
-	if restore {
-		src, dst = dst, src
-	}
-	in, err := os.Open(src)
-	if err != nil {
+	disk, err := h.lockDisk(d)
+	if err != nil && !(restore && errors.Is(err, os.ErrNotExist)) {
 		return err
 	}
-	defer in.Close()
+	if disk != nil {
+		defer disk.Close()
+	}
+	in, dst := disk, h.path(d.ID, "checkpoint.raw")
+	if restore {
+		in, err = os.OpenFile(dst, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		dst = h.path(d.ID, "disk.raw")
+	}
+	info, err := in.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() != int64(d.Disk)<<20 {
+		return errors.New("cannot copy invalid disk or snapshot")
+	}
 	tmp, err := os.CreateTemp(h.path(d.ID, ""), ".copy-*")
 	if err != nil {
 		return err

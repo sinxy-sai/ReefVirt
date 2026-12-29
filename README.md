@@ -11,7 +11,7 @@ ReefVirt 是单台 Linux 计算节点的虚拟机管理服务。它通过私有 
 
 ## 从命令行启动一台虚拟机
 
-需要 Linux、Go 1.23 以上、Make、C++20 编译器。下例假定两个仓库位于同一父目录。首批 PR 合并前，请在两个仓库中检出 `feature/first-release` 分支。
+需要 Linux、Go 1.23 以上、Make、C++20 编译器。下例假定两个仓库位于同一父目录。本版需要 MinnowVM 0.2 及以上的控制通道。合并前请在 MinnowVM 检出 `fix/control-and-clock`，在 ReefVirt 检出 `fix/guest-lifecycle-and-snapshots`。
 
 ```bash
 make -C ../MinnowVM
@@ -45,10 +45,10 @@ bin/reefctl snapshot coral
 | 容量 | 默认 8 个运行槽位、1024 MiB RAM、4096 MiB 逻辑磁盘。通过 `-slots`、`-memory` 和 `-storage` 调整。暂停保留资源，关机释放内存和槽位 |
 | 磁盘 | 每台实例有独立的稀疏 raw 数据盘，容量 1 至 1024 MiB。关机时可原子替换一份完整快照，快照按同等容量计入存储。请为临时复制保留物理磁盘空间 |
 | 网络 | 每个子进程通过继承的 Unix 数据报端口接入虚拟交换网络。仅同一节点、同一项目、同一网络的其他端口收到帧。最大帧长 1536 B，拥塞时可丢包 |
-| 控制台 | 保留最近 64 KiB 输出。输入请求最多 1024 字节，队列满时拒绝写入。日志位于内存中，主机服务退出时清空 |
+| 控制台 | 保留本次启动的最近 64 KiB 输出。输入请求最多 1024 字节，队列满时拒绝写入。日志位于内存中，主机服务退出时清空 |
 | 镜像 | `.bin` 为原始程序，`.linux` 传入 `console=ttyS0 rdinit=/bin/sh`。仅使用可信 RV32IMA 客机，镜像文件名区分大小写，禁止路径或符号链接 |
 
-`start` 表示模拟器进程已创建。客机完成引导后才会出现串口提示符。`pause` 与 `resume` 暂停和继续宿主进程。`stop` 与 `restart` 为强制操作，未落盘数据可能丢失。正常退出转为 `stopped`，模拟器出错转为 `error`。删除关机实例时一并删除数据盘及快照。停止管理服务会结束它的客机，保留磁盘和定义。
+`start` 成功表示模拟器已加载镜像和设备并执行首批指令。客机完成引导后才会出现串口提示符。`pause` 与 `resume` 通过专用控制通道冻结和恢复客机时钟、CPU 和设备轮询。`stop` 与 `restart` 为强制操作，未落盘数据可能丢失。正常退出转为 `stopped`，模拟器出错转为 `error`。删除关机实例时一并删除数据盘及快照。停止管理服务会结束它的客机，保留磁盘和定义。
 
 ## HTTP v1
 
@@ -66,7 +66,7 @@ curl --unix-socket state/reef.sock -X PUT --data-binary @state-images/harbor.bin
 | `PUT /v1/images/{name}` | 原始字节流，4 B 至 64 MiB，返回 SHA-256。禁止替换已有文件 |
 | `POST /v1/domains` | 接受定义，分配数据盘，初始状态 `stopped` |
 | `GET /v1/domains/{id}` | 域详情 |
-| `POST /v1/domains/{id}/{action}` | `start`、`pause`、`resume`、`restart`、`stop`、`snapshot`、`restore` |
+| `POST /v1/domains/{id}/{action}` | `start`、`pause`、`resume`、`restart`、`stop`、`snapshot`、`restore`、`discard-snapshot` |
 | `GET /v1/domains/{id}/console` | 返回 `{"text":"…"}` |
 | `POST /v1/domains/{id}/console` | 发送 `{"text":"uname -a\r"}` |
 | `DELETE /v1/domains/{id}` | 删除非运行实例 |
@@ -83,3 +83,9 @@ make integration MINNOW=../MinnowVM
 当前实现采用本项目的 HTTP 接口与 MinnowVM 驱动，未提供 libvirt ABI、热迁移、跨主机覆盖网或不可信多租户沙箱。磁盘和网络依赖客机支持 MinnowVM MMIO 协议。可用同一个专用 Linux 用户运行三层服务，无需 root。
 
 [图标预览](ReefVirt-Preview.png) · [浅色和深色 SVG](assets) · [透明 PNG](png) · [带底色版本](backgrounds)
+
+### 受管启动与磁盘保护
+
+- `reefvirtd` 在子进程的文件描述符 4 上传递私有控制通道。启动最多等待 10 秒，暂停与继续各等待 3 秒。收到错误确认、超时或通道断开时会回收进程及网络端口。此时请查看 `reefctl console ID` 的本次启动日志。仅支持具备该握手的 [MinnowVM](https://github.com/sinxy-sai/MinnowVM/pull/2)。
+- 创建快照前会验证源盘容量。恢复时先校验快照，再替换数据盘，因此可以用完好的快照修复截断或缺失的磁盘。对正在被 MinnowVM 独占的磁盘，快照、恢复与删除实例会返回冲突。
+- 只需释放快照占用的容量时，先关机，再执行 `bin/reefctl discard-snapshot coral`。这会删除唯一的快照并立即释放存储配额，实例定义和当前数据盘保持原样。重复删除会返回 HTTP 409。
