@@ -1,6 +1,7 @@
 package host
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -42,8 +43,12 @@ type bridge struct {
 	ports map[*port]bool
 }
 
-func (b *bridge) attach(segment string) (*port, *os.File, error) {
-	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_DGRAM|syscall.SOCK_CLOEXEC, 0)
+func (b *bridge) attach(segment string, stream bool) (*port, *os.File, error) {
+	kind := syscall.SOCK_DGRAM
+	if stream {
+		kind = syscall.SOCK_STREAM
+	}
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, kind|syscall.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -54,6 +59,9 @@ func (b *bridge) attach(segment string) (*port, *os.File, error) {
 	if err != nil {
 		guest.Close()
 		return nil, nil, err
+	}
+	if stream {
+		conn = &framedConn{Conn: conn}
 	}
 	p := &port{conn: conn, segment: segment}
 	b.mu.Lock()
@@ -66,7 +74,7 @@ func (b *bridge) attach(segment string) (*port, *os.File, error) {
 	return p, guest, nil
 }
 func (b *bridge) forward(p *port) {
-	buf := make([]byte, 1536)
+	buf := make([]byte, 65536)
 	for {
 		n, err := p.conn.Read(buf)
 		if err != nil {
@@ -99,6 +107,7 @@ func (b *bridge) detach(p *port) {
 type process struct {
 	cmd     *exec.Cmd
 	control net.Conn
+	qmp     *monitor
 	input   chan string
 	done    chan struct{}
 	port    *port
@@ -142,6 +151,10 @@ func (h *Host) start(d *domain) error {
 	if r.UsedRAM+d.Memory > r.Memory || r.UsedSlots >= r.Slots {
 		return errors.New("compute pool full")
 	}
+	vol := h.attached(d.ID)
+	if vol != "" && !h.validVolume(h.volumes[vol]) {
+		return errors.New("invalid data volume")
+	}
 	control, child, err := controlPair()
 	if err != nil {
 		return err
@@ -151,13 +164,20 @@ func (h *Host) start(d *domain) error {
 			control.Close()
 		}
 	}()
-	port, fd, err := h.lan.attach(d.Project + "/" + d.Network)
+	port, fd, err := h.lan.attach(d.Project+"/"+d.Network, d.x86())
 	if err != nil {
 		child.Close()
 		return err
 	}
 	defer fd.Close()
 	args := []string{"--managed", "--kernel", filepath.Join(h.Images, d.Image), "--memory", fmt.Sprint(d.Memory), "--disk", h.path(d.ID, "disk.raw"), "--net-fd", "3", "--control-fd", "4"}
+	if vol != "" {
+		args = append(args, "--data-disk", h.volumePath(vol, "disk.raw"))
+	}
+	if d.x86() {
+		mac := sha256.Sum256([]byte(d.Project + "/" + d.ID))
+		args = append(args, "--arch", "x86_64", "--qemu", h.QEMU, "--initrd", filepath.Join(h.Images, d.initrd()), "--cpus", fmt.Sprint(d.CPUs), "--accel", h.Accel, "--mac", fmt.Sprintf("52:54:00:%02x:%02x:%02x", mac[0], mac[1], mac[2]))
+	}
 	if strings.HasSuffix(d.Image, ".linux") {
 		args = append(args, "--bootargs", "console=ttyS0 rdinit=/bin/sh")
 	}
@@ -186,7 +206,16 @@ func (h *Host) start(d *domain) error {
 		h.lan.detach(port)
 		return err
 	}
-	if err = confirm(control, 'R', 10*time.Second); err != nil {
+	var qmp *monitor
+	if d.x86() {
+		qmp, d.Accelerator, err = openMonitor(control)
+		if err == nil {
+			err = qmp.run("cont", nil, nil)
+		}
+	} else {
+		err = confirm(control, 'R', 10*time.Second)
+	}
+	if err != nil {
 		stdin.Close()
 		cmd.Process.Kill()
 		cmd.Wait()
@@ -196,7 +225,7 @@ func (h *Host) start(d *domain) error {
 		d.Error = "MinnowVM did not confirm boot (requires 0.2+): " + err.Error()
 		return errors.New(d.Error)
 	}
-	p := &process{cmd: cmd, control: control, port: port, input: make(chan string, 16), done: make(chan struct{})}
+	p := &process{cmd: cmd, qmp: qmp, control: control, port: port, input: make(chan string, 16), done: make(chan struct{})}
 	d.proc = p
 	d.State = "running"
 	d.Started = time.Now().Unix()
@@ -262,7 +291,17 @@ func (h *Host) action(d *domain, action string) error {
 		if d.proc == nil || d.State != previous {
 			return errors.New("invalid state transition")
 		}
-		if err := confirm(d.proc.control, op, 3*time.Second); err != nil {
+		var err error
+		if d.proc.qmp != nil {
+			cmd := "stop"
+			if op == 'C' {
+				cmd = "cont"
+			}
+			err = d.proc.qmp.run(cmd, nil, nil)
+		} else {
+			err = confirm(d.proc.control, op, 3*time.Second)
+		}
+		if err != nil {
 			if stopErr := h.stop(d); stopErr != nil {
 				return errors.Join(err, stopErr)
 			}

@@ -6,12 +6,13 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 )
 
 func (h *Host) Handler() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("PUT /v1/images/{name}", h.importImage)
-	for _, pattern := range []string{"GET /v1/host", "POST /v1/domains", "GET /v1/domains/{id}", "DELETE /v1/domains/{id}", "GET /v1/domains/{id}/console", "POST /v1/domains/{id}/{action}"} {
+	for _, pattern := range []string{"POST /v1/volumes", "POST /v1/volumes/{id}/{action}", "DELETE /v1/volumes/{id}", "GET /v1/host", "POST /v1/domains", "GET /v1/domains/{id}", "DELETE /v1/domains/{id}", "GET /v1/domains/{id}/console", "POST /v1/domains/{id}/{action}"} {
 		m.HandleFunc(pattern, h.handle)
 	}
 	return m
@@ -37,6 +38,9 @@ func (h *Host) handle(w http.ResponseWriter, r *http.Request) {
 func (h *Host) route(r *http.Request, b []byte) (any, int, error) {
 	if h.closing {
 		return nil, 503, errors.New("host is stopping")
+	}
+	if strings.HasPrefix(r.URL.Path, "/v1/volumes") {
+		return h.volumeRoute(r, b)
 	}
 	id, op := r.PathValue("id"), r.PathValue("action")
 	if id == "" {

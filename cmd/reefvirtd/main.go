@@ -27,6 +27,8 @@ func main() {
 	flag.StringVar(&c.Root, "state", "state", "private state directory (also holds reef.sock)")
 	flag.StringVar(&c.Images, "images", "images", "directory of trusted *.bin and *.linux images")
 	flag.StringVar(&c.Binary, "vm", "minnowvm", "MinnowVM executable")
+	flag.StringVar(&c.QEMU, "qemu", "", "optional qemu-system-x86_64 executable")
+	flag.StringVar(&c.Accel, "accel", "auto", "auto, kvm or tcg")
 	flag.IntVar(&c.Memory, "memory", 1024, "pool size in MiB")
 	flag.IntVar(&c.Storage, "storage", 4096, "logical storage in MiB")
 	flag.IntVar(&c.Slots, "slots", 8, "active machines")
@@ -38,6 +40,13 @@ func main() {
 	c.Root = absolute(c.Root)
 	c.Images = absolute(c.Images)
 	c.Binary = absolute(exe)
+	if c.QEMU != "" {
+		q, err := exec.LookPath(c.QEMU)
+		if err != nil {
+			log.Fatal(err)
+		}
+		c.QEMU = absolute(q)
+	}
 	syscall.Umask(0077)
 	if _, err := os.ReadDir(c.Images); err != nil {
 		log.Fatal(err)

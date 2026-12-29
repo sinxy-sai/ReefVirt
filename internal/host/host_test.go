@@ -77,7 +77,7 @@ func TestLifecycle(t *testing.T) {
 
 func until(t *testing.T, h *Host, id, part string) {
 	t.Helper()
-	end := time.Now().Add(10 * time.Second)
+	end := time.Now().Add(35 * time.Second)
 	for {
 		body := call(t, h, "GET", "domains/"+id+"/console", "", 200)
 		if strings.Contains(body, part) {
@@ -221,4 +221,55 @@ func TestConfirmation(t *testing.T) {
 			t.Fatalf("ack %q: %v", ack, err)
 		}
 	}
+}
+
+func TestVolumeSafety(t *testing.T) {
+	c := config(t)
+	h := serve(t, c)
+	for _, id := range []string{"a", "b"} {
+		call(t, h, "POST", "domains", spec(id, id, "test.bin"), 201)
+	}
+	call(t, h, "POST", "volumes", `{"id":"vol","name":"data","project":"a","diskMiB":63}`, 409)
+	call(t, h, "POST", "volumes", `{"id":"vol","name":"data","project":"a","diskMiB":62}`, 201)
+	call(t, h, "POST", "volumes/vol/attach", `{"instance":"b"}`, 409)
+	call(t, h, "POST", "volumes/vol/attach", `{"instance":"a"}`, 200)
+	h.Close()
+	h = serve(t, c)
+	if h.usage().UsedDisk != 64 {
+		t.Fatal("volume not accounted for")
+	}
+	call(t, h, "DELETE", "volumes/vol", "", 409)
+	call(t, h, "DELETE", "domains/a", "", 409)
+	call(t, h, "POST", "volumes/vol/detach", `{"instance":"a"}`, 200)
+	call(t, h, "DELETE", "volumes/vol", "", 200)
+	if h.usage().UsedDisk != 2 {
+		t.Fatal("quota not released")
+	}
+}
+
+func TestX86(t *testing.T) {
+	if os.Getenv("TEST_QEMU") == "" {
+		t.Skip("set TEST_QEMU and X86_IMAGES")
+	}
+	c := config(t)
+	c.Binary = os.Getenv("MINNOWVM")
+	c.Images = os.Getenv("X86_IMAGES")
+	c.QEMU = os.Getenv("TEST_QEMU")
+	c.Memory = 512
+	h := serve(t, c)
+	call(t, h, "POST", "domains", `{"id":"pc","name":"pc","project":"a","network":"test","image":"debian.x86","cpus":2,"memoryMiB":256,"diskMiB":8}`, 201)
+	call(t, h, "POST", "volumes", `{"id":"vol","name":"data","project":"a","diskMiB":8}`, 201)
+	call(t, h, "POST", "volumes/vol/attach", `{"instance":"pc"}`, 200)
+	reply := call(t, h, "POST", "domains/pc/start", "", 200)
+	if !strings.Contains(reply, "accelerator") {
+		t.Fatal(reply)
+	}
+	call(t, h, "POST", "volumes/vol/detach", `{"instance":"pc"}`, 409)
+	for _, op := range []string{"pause", "resume"} {
+		call(t, h, "POST", "domains/pc/"+op, "", 200)
+	}
+	until(t, h, "pc", "GUEST-READY x86_64 CPUs=2")
+	call(t, h, "POST", "domains/pc/console", `{"text":"ls /dev/vd*\rip link\r"}`, 200)
+	until(t, h, "pc", "/dev/vdb")
+	until(t, h, "pc", "eth1:")
 }

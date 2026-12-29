@@ -11,7 +11,7 @@ ReefVirt 是单台 Linux 计算节点的虚拟机管理服务。它通过私有 
 
 ## 从命令行启动一台虚拟机
 
-需要 Linux、Go 1.23 以上、Make、C++20 编译器。下例假定两个仓库位于同一父目录。本版需要 MinnowVM 0.2 及以上的控制通道。合并前请在 MinnowVM 检出 `fix/control-and-clock`，在 ReefVirt 检出 `fix/guest-lifecycle-and-snapshots`。
+需要 Linux、Go 1.23 以上、Make、C++20 编译器。下例假定两个仓库位于同一父目录。本版需要 MinnowVM 0.3 及以上的控制通道。合并前请在 MinnowVM 检出 `feature/x86-and-data-disk`，在 ReefVirt 检出 `feature/qmp-and-volumes`。
 
 ```bash
 make -C ../MinnowVM
@@ -46,9 +46,9 @@ bin/reefctl snapshot coral
 | 磁盘 | 每台实例有独立的稀疏 raw 数据盘，容量 1 至 1024 MiB。关机时可原子替换一份完整快照，快照按同等容量计入存储。请为临时复制保留物理磁盘空间 |
 | 网络 | 每个子进程通过继承的 Unix 数据报端口接入虚拟交换网络。仅同一节点、同一项目、同一网络的其他端口收到帧。最大帧长 1536 B，拥塞时可丢包 |
 | 控制台 | 保留本次启动的最近 64 KiB 输出。输入请求最多 1024 字节，队列满时拒绝写入。日志位于内存中，主机服务退出时清空 |
-| 镜像 | `.bin` 为原始程序，`.linux` 传入 `console=ttyS0 rdinit=/bin/sh`。仅使用可信 RV32IMA 客机，镜像文件名区分大小写，禁止路径或符号链接 |
+| 镜像 | `.bin` 为原始程序，`.linux` 传入 `console=ttyS0 rdinit=/bin/sh`。仅使用可信客机，镜像文件名区分大小写，禁止路径或符号链接 |
 
-`start` 成功表示模拟器已加载镜像和设备并执行首批指令。客机完成引导后才会出现串口提示符。`pause` 与 `resume` 通过专用控制通道冻结和恢复客机时钟、CPU 和设备轮询。`stop` 与 `restart` 为强制操作，未落盘数据可能丢失。正常退出转为 `stopped`，模拟器出错转为 `error`。删除关机实例时一并删除数据盘及快照。停止管理服务会结束它的客机，保留磁盘和定义。
+RV32 的 `start` 成功表示模拟器已加载镜像和设备并执行首批指令。客机完成引导后才会出现串口提示符。`pause` 与 `resume` 通过专用控制通道冻结和恢复客机时钟、CPU 和设备轮询。`stop` 与 `restart` 为强制操作，未落盘数据可能丢失。正常退出转为 `stopped`，模拟器出错转为 `error`。删除关机实例时一并删除数据盘及快照。停止管理服务会结束它的客机，保留磁盘和定义。
 
 ## HTTP v1
 
@@ -80,7 +80,7 @@ make integration MINNOW=../MinnowVM
 
 `make test` 运行 Go 竞态检测与静态检查。`make integration` 额外启动三台真实客机，验证资源上限、暂停、恢复、重启、持久磁盘和跨项目网络隔离。需要允许创建 Unix 套接字的环境。
 
-当前实现采用本项目的 HTTP 接口与 MinnowVM 驱动，未提供 libvirt ABI、热迁移、跨主机覆盖网或不可信多租户沙箱。磁盘和网络依赖客机支持 MinnowVM MMIO 协议。可用同一个专用 Linux 用户运行三层服务，无需 root。
+当前实现采用本项目的 HTTP 接口与 MinnowVM 驱动，未提供 libvirt ABI、热迁移、跨主机覆盖网或不可信多租户沙箱。RV32 磁盘和网络依赖客机支持 MinnowVM MMIO 协议。可用同一个专用 Linux 用户运行三层服务，无需 root。
 
 [图标预览](ReefVirt-Preview.png) · [浅色和深色 SVG](assets) · [透明 PNG](png) · [带底色版本](backgrounds)
 
@@ -89,3 +89,11 @@ make integration MINNOW=../MinnowVM
 - `reefvirtd` 在子进程的文件描述符 4 上传递私有控制通道。启动最多等待 10 秒，暂停与继续各等待 3 秒。收到错误确认、超时或通道断开时会回收进程及网络端口。此时请查看 `reefctl console ID` 的本次启动日志。仅支持具备该握手的 [MinnowVM](https://github.com/sinxy-sai/MinnowVM/pull/2)。
 - 创建快照前会验证源盘容量。恢复时先校验快照，再替换数据盘，因此可以用完好的快照修复截断或缺失的磁盘。对正在被 MinnowVM 独占的磁盘，快照、恢复与删除实例会返回冲突。
 - 只需释放快照占用的容量时，先关机，再执行 `bin/reefctl discard-snapshot coral`。这会删除唯一的快照并立即释放存储配额，实例定义和当前数据盘保持原样。重复删除会返回 HTTP 409。
+
+### x86 与独立云硬盘
+
+给 reefvirtd 指定 `-qemu /usr/bin/qemu-system-x86_64 -accel auto`。按 MinnowVM 的 scripts/x86-images.sh 准备 debian.x86 和 debian.initrd 两个文件，缺少配对文件或后端时不发布 x86 镜像。定义中可传 `"cpus":2` 和 `"memoryMiB":256`。使用 QMP 协商、查询加速器并继续执行后才报告 running，客机系统稍后完成引导。可用 `TEST_QEMU=/绝对路径/qemu-system-x86_64 X86_IMAGES=/绝对路径/images make integration` 实测。
+
+- POST /v1/volumes 接受 `{"id":"vol1","project":"demo","name":"data","diskMiB":16}`。
+- POST /v1/volumes/vol1/attach 与 detach 接受 `{"instance":"vm1"}`，仅限同节点、同项目、已停机实例，每台一块附加盘。
+- GET /v1/host 的 volumes 列出关联关系。DELETE /v1/volumes/vol1 仅删除已卸载的卷。卷单独计入存储，不随实例快照回滚。x86 双盘依次为 vda、vdb。

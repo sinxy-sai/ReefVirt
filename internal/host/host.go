@@ -18,10 +18,11 @@ import (
 )
 
 type Config struct {
-	Root, Images, Binary   string
-	Memory, Slots, Storage int
+	Root, Images, Binary, QEMU, Accel string
+	Memory, Slots, Storage            int
 }
 type Definition struct {
+	CPUs    int    `json:"cpus,omitempty"`
 	ID      string `json:"id"`
 	Project string `json:"project"`
 	Name    string `json:"name"`
@@ -31,6 +32,7 @@ type Definition struct {
 	Disk    int    `json:"diskMiB"`
 }
 type View struct {
+	Accelerator string `json:"accelerator,omitempty"`
 	Definition
 	State    string `json:"state"`
 	PID      int    `json:"pid,omitempty"`
@@ -50,6 +52,7 @@ type domain struct {
 type Host struct {
 	Config
 	mu       sync.Mutex
+	volumes  map[string]Volume
 	machines map[string]*domain
 	lan      bridge
 	lock     *os.File
@@ -57,12 +60,15 @@ type Host struct {
 }
 
 var name = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$`)
-var imageName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,80}\.(bin|linux)$`)
+var imageName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,80}\.(bin|linux|x86)$`)
 
 func validate(d Definition) error {
 	if !name.MatchString(d.ID) || !name.MatchString(d.Project) ||
 		!name.MatchString(d.Name) || !name.MatchString(d.Network) || !imageName.MatchString(d.Image) {
 		return errors.New("invalid identifier or image name")
+	}
+	if d.CPUs < 0 || d.CPUs > 16 || (!d.x86() && d.CPUs > 1) || (d.x86() && d.Memory < 128) {
+		return errors.New("unsupported vCPU or memory configuration")
 	}
 	if d.Memory < 2 || d.Memory > 512 || d.Disk < 1 || d.Disk > 1024 {
 		return errors.New("memory or disk size out of range")
@@ -70,6 +76,12 @@ func validate(d Definition) error {
 	return nil
 }
 func Open(cfg Config) (*Host, error) {
+	if cfg.Accel == "" {
+		cfg.Accel = "auto"
+	}
+	if cfg.Accel != "auto" && cfg.Accel != "tcg" && cfg.Accel != "kvm" {
+		return nil, errors.New("invalid accelerator")
+	}
 	if cfg.Slots < 1 || cfg.Memory < 2 || cfg.Storage < 1 {
 		return nil, errors.New("invalid pool capacity")
 	}
@@ -100,10 +112,17 @@ func Open(cfg Config) (*Host, error) {
 			lock.Close()
 			return nil, fmt.Errorf("bad domain on disk: %s", e.Name())
 		}
+		if v.CPUs == 0 {
+			v.CPUs = 1
+		}
 		v = View{Definition: v.Definition, Created: v.Created, State: "stopped"}
 		_, err = os.Stat(h.path(v.ID, "checkpoint.raw"))
 		v.Snapshot = err == nil
 		h.machines[v.ID] = &domain{View: v}
+	}
+	if err = h.loadVolumes(); err != nil {
+		lock.Close()
+		return nil, err
 	}
 	return h, nil
 }
@@ -113,20 +132,32 @@ func (h *Host) images() []string {
 	entries, _ := os.ReadDir(h.Images)
 	for _, e := range entries {
 		if imageName.MatchString(e.Name()) && e.Type().IsRegular() {
+			if strings.HasSuffix(e.Name(), ".x86") && h.checkImage(Definition{Image: e.Name(), Memory: 512}) != nil {
+				continue
+			}
 			list = append(list, e.Name())
 		}
 	}
 	return list
 }
+func (d Definition) x86() bool      { return strings.HasSuffix(d.Image, ".x86") }
+func (d Definition) initrd() string { return strings.TrimSuffix(d.Image, ".x86") + ".initrd" }
 func (h *Host) checkImage(d Definition) error {
 	info, err := os.Lstat(filepath.Join(h.Images, d.Image))
 	if err != nil || !info.Mode().IsRegular() || info.Size() < 4 || info.Size() > int64(d.Memory<<20)-65536 {
 		return errors.New("unavailable image or insufficient RAM")
 	}
+	if d.x86() {
+		ram, err := os.Lstat(filepath.Join(h.Images, d.initrd()))
+		if h.QEMU == "" || err != nil || !ram.Mode().IsRegular() || ram.Size() < 4 || ram.Size()+info.Size() >= int64(d.Memory<<20) {
+			return errors.New("QEMU or matching initrd unavailable")
+		}
+	}
 	return nil
 }
 
 type Report struct {
+	Volumes   []Volume `json:"volumes"`
 	Memory    int      `json:"memoryMiB"`
 	Slots     int      `json:"slots"`
 	Storage   int      `json:"storageMiB"`
@@ -139,6 +170,9 @@ type Report struct {
 
 func (h *Host) usage() Report {
 	r := Report{Memory: h.Memory, Slots: h.Slots, Storage: h.Storage, Domains: []View{}}
+	for _, v := range h.volumes {
+		r.UsedDisk += v.Disk
+	}
 	for _, d := range h.machines {
 		r.UsedDisk += d.Disk
 		if d.Snapshot {
@@ -154,6 +188,11 @@ func (h *Host) usage() Report {
 func (h *Host) report() Report {
 	r := h.usage()
 	r.Images = h.images()
+	r.Volumes = []Volume{}
+	for _, v := range h.volumes {
+		r.Volumes = append(r.Volumes, v)
+	}
+	sort.Slice(r.Volumes, func(i, j int) bool { return r.Volumes[i].ID < r.Volumes[j].ID })
 	for _, d := range h.machines {
 		r.Domains = append(r.Domains, d.view())
 	}
@@ -162,6 +201,9 @@ func (h *Host) report() Report {
 }
 
 func (h *Host) define(spec Definition) (*domain, error) {
+	if spec.CPUs == 0 {
+		spec.CPUs = 1
+	}
 	if err := validate(spec); err != nil {
 		return nil, err
 	}
@@ -209,6 +251,9 @@ func (h *Host) define(spec Definition) (*domain, error) {
 }
 
 func (h *Host) remove(d *domain) error {
+	if h.attached(d.ID) != "" {
+		return errors.New("detach volume before deleting domain")
+	}
 	if d.proc != nil {
 		return errors.New("stop the domain before removing it")
 	}
