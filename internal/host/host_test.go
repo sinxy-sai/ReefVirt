@@ -273,3 +273,49 @@ func TestX86(t *testing.T) {
 	until(t, h, "pc", "/dev/vdb")
 	until(t, h, "pc", "eth1:")
 }
+
+func TestRecovery(t *testing.T) {
+	if os.Getenv("MINNOWVM") == "" {
+		t.Skip("use make integration")
+	}
+	c := config(t)
+	c.Images = os.Getenv("IMAGES")
+	c.Binary = os.Getenv("MINNOWVM")
+	h := serve(t, c)
+	call(t, h, "POST", "domains", spec("a", "demo", "harbor.bin"), 201)
+	call(t, h, "POST", "domains/a/migrate", `{"target":"/x/reef.sock"}`, 409)
+	call(t, h, "POST", "domains/a/enable-recovery", "", 200)
+	call(t, h, "POST", "domains/a/start", "", 200)
+	until(t, h, "a", "Data disk online")
+	h.mu.Lock()
+	old := h.machines["a"].proc
+	err := old.cmd.Process.Kill()
+	h.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-old.done
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		h.mu.Lock()
+		curr := h.machines["a"].proc
+		h.mu.Unlock()
+		if curr != nil && curr != old {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("failed to recover")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	until(t, h, "a", "Data disk online")
+	h.Close()
+	h = serve(t, c)
+	until(t, h, "a", "Data disk online")
+	call(t, h, "POST", "domains/a/stop", "", 200)
+	h.Close()
+	h = serve(t, c)
+	if h.machines["a"].proc != nil || h.machines["a"].Desired {
+		t.Fatal("restarted after operator stop")
+	}
+}

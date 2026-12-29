@@ -12,6 +12,7 @@ import (
 func (h *Host) Handler() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("PUT /v1/images/{name}", h.importImage)
+	m.HandleFunc("POST /v1/incoming", h.receive)
 	for _, pattern := range []string{"POST /v1/volumes", "POST /v1/volumes/{id}/{action}", "DELETE /v1/volumes/{id}", "GET /v1/host", "POST /v1/domains", "GET /v1/domains/{id}", "DELETE /v1/domains/{id}", "GET /v1/domains/{id}/console", "POST /v1/domains/{id}/{action}"} {
 		m.HandleFunc(pattern, h.handle)
 	}
@@ -74,6 +75,16 @@ func (h *Host) route(r *http.Request, b []byte) (any, int, error) {
 		}
 		return struct{}{}, 200, nil
 	case "POST":
+		if op == "migrate" {
+			var req struct{ Target string }
+			if json.Unmarshal(b, &req) != nil {
+				return nil, 400, errors.New("missing target")
+			}
+			if err := h.migrate(d, req.Target); err != nil {
+				return nil, 409, err
+			}
+			return map[string]string{"id": id, "state": "running"}, 200, nil
+		}
 		if op == "console" {
 			var v struct {
 				Text string `json:"text"`

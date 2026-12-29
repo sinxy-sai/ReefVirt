@@ -11,7 +11,7 @@ ReefVirt 是单台 Linux 计算节点的虚拟机管理服务。它通过私有 
 
 ## 从命令行启动一台虚拟机
 
-需要 Linux、Go 1.23 以上、Make、C++20 编译器。下例假定两个仓库位于同一父目录。本版需要 MinnowVM 0.3 及以上的控制通道。合并前请在 MinnowVM 检出 `feature/x86-and-data-disk`，在 ReefVirt 检出 `feature/qmp-and-volumes`。
+需要 Linux、Go 1.23 以上、Make、C++20 编译器。下例假定两个仓库位于同一父目录。本版需要 MinnowVM 0.3 及以上的控制通道。合并前请在 MinnowVM 检出 `feature/x86-and-data-disk`，在 ReefVirt 检出 `feature/live-migration-and-recovery`。
 
 ```bash
 make -C ../MinnowVM
@@ -80,7 +80,7 @@ make integration MINNOW=../MinnowVM
 
 `make test` 运行 Go 竞态检测与静态检查。`make integration` 额外启动三台真实客机，验证资源上限、暂停、恢复、重启、持久磁盘和跨项目网络隔离。需要允许创建 Unix 套接字的环境。
 
-当前实现采用本项目的 HTTP 接口与 MinnowVM 驱动，未提供 libvirt ABI、热迁移、跨主机覆盖网或不可信多租户沙箱。RV32 磁盘和网络依赖客机支持 MinnowVM MMIO 协议。可用同一个专用 Linux 用户运行三层服务，无需 root。
+当前实现采用本项目的 HTTP 接口与 MinnowVM 驱动，未提供 libvirt ABI、跨主机覆盖网或不可信多租户沙箱。RV32 磁盘和网络依赖客机支持 MinnowVM MMIO 协议。可用同一个专用 Linux 用户运行三层服务，无需 root。
 
 [图标预览](ReefVirt-Preview.png) · [浅色和深色 SVG](assets) · [透明 PNG](png) · [带底色版本](backgrounds)
 
@@ -97,3 +97,15 @@ make integration MINNOW=../MinnowVM
 - POST /v1/volumes 接受 `{"id":"vol1","project":"demo","name":"data","diskMiB":16}`。
 - POST /v1/volumes/vol1/attach 与 detach 接受 `{"instance":"vm1"}`，仅限同节点、同项目、已停机实例，每台一块附加盘。
 - GET /v1/host 的 volumes 列出关联关系。DELETE /v1/volumes/vol1 仅删除已卸载的卷。卷单独计入存储，不随实例快照回滚。x86 双盘依次为 vda、vdb。
+
+### 在线迁移和自动恢复
+
+运行中的 x86 客机支持 QMP 预复制。两个节点的私有状态目录应为同一文件系统下的同级目录，例如 /srv/reef/node-a 和 /srv/reef/node-b，名称使用普通标识符。两端须使用兼容的 QEMU、相同的加速器及内容一致的镜像。需先卸载节点本地独立卷。仅在可信本机通过私有套接字调用。
+
+```bash
+curl --unix-socket /srv/reef/node-a/reef.sock -d '{"target":"/srv/reef/node-b/reef.sock"}' http://reef/v1/domains/pc/migrate
+```
+
+目标先以暂停状态接收 RAM 和设备状态，源端确认完成后退出。原子重命名整个实例目录转移磁盘、快照和启动策略，然后目标恢复执行。迁移过程中会阻塞两节点的管理操作。若在交接时收到错误，以实际持有实例目录的节点为准，检查实例状态后再启动。串口历史及已有网络连接不保证迁移。仅支持同机节点，无远程磁盘复制。
+
+对 /v1/domains/{id}/enable-recovery 或 disable-recovery 发起 POST，可切换恢复策略（默认关闭）。启用后，异常退出使用 1、2、4、8 秒退避重试。重启代理时只拉起之前希望保持运行的实例。手动 stop 清除运行意图。该路径从磁盘重新启动，内存状态只在成功在线迁移时保留。

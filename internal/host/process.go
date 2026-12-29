@@ -137,14 +137,15 @@ func (d *domain) view() View {
 	}
 	return v
 }
-func (h *Host) start(d *domain) error {
+func (h *Host) start(d *domain) error { return h.boot(d, h.path(d.ID, ""), false) }
+func (h *Host) boot(d *domain, dir string, incoming bool) error {
 	if d.proc != nil {
 		return errors.New("already active")
 	}
 	if err := h.checkImage(d.Definition); err != nil {
 		return err
 	}
-	if err := h.checkDisk(d); err != nil {
+	if err := checkDiskAt(d, dir); err != nil {
 		return err
 	}
 	r := h.usage()
@@ -170,9 +171,18 @@ func (h *Host) start(d *domain) error {
 		return err
 	}
 	defer fd.Close()
-	args := []string{"--managed", "--kernel", filepath.Join(h.Images, d.Image), "--memory", fmt.Sprint(d.Memory), "--disk", h.path(d.ID, "disk.raw"), "--net-fd", "3", "--control-fd", "4"}
+	disk := filepath.Join(dir, "disk.raw")
+	if incoming {
+		// QEMU reopens inactive block devices on cont. Its current directory
+		// follows the atomic ownership rename across nodes.
+		disk = "/proc/self/cwd/disk.raw"
+	}
+	args := []string{"--managed", "--kernel", filepath.Join(h.Images, d.Image), "--memory", fmt.Sprint(d.Memory), "--disk", disk, "--net-fd", "3", "--control-fd", "4"}
 	if vol != "" {
 		args = append(args, "--data-disk", h.volumePath(vol, "disk.raw"))
+	}
+	if incoming {
+		args = append(args, "--incoming")
 	}
 	if d.x86() {
 		mac := sha256.Sum256([]byte(d.Project + "/" + d.ID))
@@ -184,7 +194,7 @@ func (h *Host) start(d *domain) error {
 	cmd := exec.Command(h.Binary, args...)
 	cmd.ExtraFiles = []*os.File{fd, child}
 	cmd.Env = []string{"LANG=C"}
-	cmd.Dir = h.path(d.ID, "")
+	cmd.Dir = dir
 	cmd.Stdout = &d.log
 	cmd.Stderr = &d.log
 	stdin, err := cmd.StdinPipe()
@@ -209,7 +219,7 @@ func (h *Host) start(d *domain) error {
 	var qmp *monitor
 	if d.x86() {
 		qmp, d.Accelerator, err = openMonitor(control)
-		if err == nil {
+		if err == nil && !incoming {
 			err = qmp.run("cont", nil, nil)
 		}
 	} else {
@@ -240,6 +250,9 @@ func (h *Host) start(d *domain) error {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if d.proc == p {
+			if time.Now().Unix()-d.Started >= 60 {
+				d.failures = 0
+			}
 			d.proc = nil
 			d.Started = 0
 			d.State = "stopped"
@@ -247,6 +260,9 @@ func (h *Host) start(d *domain) error {
 			if p.err != nil {
 				d.State = "error"
 				d.Error = p.err.Error()
+				h.retry(d, p.err)
+			} else if d.Desired {
+				h.policy(d, d.AutoRecover, false)
 			}
 		}
 	}()
@@ -270,15 +286,38 @@ func (h *Host) stop(d *domain) error {
 }
 func (h *Host) action(d *domain, action string) error {
 	switch action {
+	case "enable-recovery", "disable-recovery":
+		enable := action == "enable-recovery"
+		return h.policy(d, enable, enable && d.proc != nil)
 	case "start":
-		return h.start(d)
+		if err := h.start(d); err != nil {
+			return err
+		}
+		d.failures = 0
+		if d.AutoRecover {
+			if err := h.policy(d, true, true); err != nil {
+				h.stop(d)
+				return err
+			}
+		}
+		return nil
 	case "stop":
+		if d.Desired {
+			if err := h.policy(d, true, false); err != nil {
+				return err
+			}
+			if d.proc == nil {
+				d.State = "stopped"
+				d.Error = ""
+				return nil
+			}
+		}
 		return h.stop(d)
 	case "restart":
 		if err := h.stop(d); err != nil {
 			return err
 		}
-		return h.start(d)
+		return h.action(d, "start")
 	case "snapshot", "restore":
 		return h.checkpoint(d, action == "restore")
 	case "discard-snapshot":
