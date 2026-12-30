@@ -261,7 +261,10 @@ func (h *Host) accept(ctx context.Context, req transfer, send func(message) erro
 	for time.Now().Before(end) {
 		if moved, err := os.Lstat(dst); err == nil && os.SameFile(info, moved) {
 			h.machines[d.ID] = d
-			if err = m.run("cont", nil, nil); err != nil {
+			if err = m.forward(d.Ingress, true); err == nil {
+				err = m.run("cont", nil, nil)
+			}
+			if err != nil {
 				h.stop(d)
 				h.retry(d, err)
 				return err

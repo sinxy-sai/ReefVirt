@@ -319,3 +319,52 @@ func TestRecovery(t *testing.T) {
 		t.Fatal("restarted after operator stop")
 	}
 }
+
+func TestIngressValidation(t *testing.T) {
+	i := Ingress{IP: "127.0.0.2", Group: "web", Rules: []Rule{{"tcp", 18080, 80}, {"udp", 18080, 53}}}
+	if !i.valid() {
+		t.Fatal("refused valid rules")
+	}
+	for _, ip := range []string{"0.0.0.0", "255.255.255.255", "::1", "127.0.0.2\nquit"} {
+		bad := i
+		bad.IP = ip
+		if bad.valid() {
+			t.Fatal(ip)
+		}
+	}
+	for _, rule := range []Rule{{"tcp", 18080, 8080}, {"http", 18880, 80}, {"tcp", 90, 22}, {"udp", 65536, 22}, {"udp", 3333, -1}} {
+		bad := i
+		bad.Rules = append(bad.Rules, rule)
+		if bad.valid() {
+			t.Fatal(rule)
+		}
+	}
+}
+
+func TestFabric(t *testing.T) {
+	if os.Getenv("MINNOWVM") == "" {
+		t.Skip("use make integration")
+	}
+	dir := t.TempDir()
+	a := config(t)
+	a.Binary = os.Getenv("MINNOWVM")
+	a.Images = os.Getenv("IMAGES")
+	a.Fabric = filepath.Join(dir, "fabric")
+	b := a
+	b.Root = filepath.Join(dir, "other")
+	left, right := serve(t, a), serve(t, b)
+	for id, project := range map[string]string{"b": "one", "c": "two"} {
+		call(t, right, "POST", "domains", spec(id, project, "harbor.bin"), 201)
+		call(t, right, "POST", "domains/"+id+"/start", "", 200)
+		until(t, right, id, "Data disk online")
+	}
+	call(t, left, "POST", "domains", spec("a", "one", "harbor.bin"), 201)
+	call(t, left, "POST", "domains/a/start", "", 200)
+	until(t, left, "a", "Data disk online")
+	left.lan.fabric.discover()
+	call(t, left, "POST", "domains/a/console", `{"text":"@"}`, 200)
+	until(t, right, "b", "[network] ping")
+	if strings.Contains(call(t, right, "GET", "domains/c/console", "", 200), "ping") {
+		t.Fatal("cross-project forwarding")
+	}
+}

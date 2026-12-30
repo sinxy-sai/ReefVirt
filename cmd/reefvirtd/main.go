@@ -29,6 +29,8 @@ func main() {
 	flag.StringVar(&c.Binary, "vm", "minnowvm", "MinnowVM executable")
 	flag.StringVar(&c.QEMU, "qemu", "", "optional qemu-system-x86_64 executable")
 	flag.StringVar(&c.Accel, "accel", "auto", "auto, kvm or tcg")
+	flag.StringVar(&c.Mesh, "mesh", "", "optional JSON configuration for mutually authenticated node links")
+	flag.StringVar(&c.Fabric, "fabric", "", "private directory for a shared L2 fabric")
 	flag.IntVar(&c.Memory, "memory", 1024, "pool size in MiB")
 	flag.IntVar(&c.Storage, "storage", 4096, "logical storage in MiB")
 	flag.IntVar(&c.Slots, "slots", 8, "active machines")
@@ -39,6 +41,9 @@ func main() {
 	}
 	c.Root = absolute(c.Root)
 	c.Images = absolute(c.Images)
+	if c.Fabric != "" {
+		c.Fabric = absolute(c.Fabric)
+	}
 	c.Binary = absolute(exe)
 	if c.QEMU != "" {
 		q, err := exec.LookPath(c.QEMU)
