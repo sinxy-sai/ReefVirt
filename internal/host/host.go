@@ -18,6 +18,7 @@ import (
 )
 
 type Config struct {
+	Fabric, Mesh                      string
 	Root, Images, Binary, QEMU, Accel string
 	Memory, Slots, Storage            int
 }
@@ -32,7 +33,10 @@ type Definition struct {
 	Disk    int    `json:"diskMiB"`
 }
 type View struct {
-	Accelerator string `json:"accelerator,omitempty"`
+	Ingress     *Ingress `json:"ingress,omitempty"`
+	AutoRecover bool     `json:"autoRecover,omitempty"`
+	Desired     bool     `json:"desiredRunning,omitempty"`
+	Accelerator string   `json:"accelerator,omitempty"`
 	Definition
 	State    string `json:"state"`
 	PID      int    `json:"pid,omitempty"`
@@ -46,8 +50,9 @@ type View struct {
 }
 type domain struct {
 	View
-	proc *process
-	log  console
+	failures int
+	proc     *process
+	log      console
 }
 type Host struct {
 	Config
@@ -115,7 +120,11 @@ func Open(cfg Config) (*Host, error) {
 		if v.CPUs == 0 {
 			v.CPUs = 1
 		}
-		v = View{Definition: v.Definition, Created: v.Created, State: "stopped"}
+		if v.Ingress != nil && (!v.x86() || !v.Ingress.valid()) {
+			lock.Close()
+			return nil, errors.New("invalid saved ingress")
+		}
+		v = View{Ingress: v.Ingress, Definition: v.Definition, Created: v.Created, State: "stopped", AutoRecover: v.AutoRecover, Desired: v.AutoRecover && v.Desired}
 		_, err = os.Stat(h.path(v.ID, "checkpoint.raw"))
 		v.Snapshot = err == nil
 		h.machines[v.ID] = &domain{View: v}
@@ -124,6 +133,31 @@ func Open(cfg Config) (*Host, error) {
 		lock.Close()
 		return nil, err
 	}
+	if cfg.Mesh != "" {
+		if cfg.Fabric != "" {
+			lock.Close()
+			return nil, errors.New("choose either local fabric or TLS mesh")
+		}
+		if err = h.lan.openMesh(cfg.Mesh); err != nil {
+			lock.Close()
+			return nil, err
+		}
+	}
+	if cfg.Fabric != "" {
+		if err = h.lan.connect(cfg.Fabric, cfg.Root); err != nil {
+			lock.Close()
+			return nil, err
+		}
+	}
+	h.mu.Lock()
+	for _, d := range h.machines {
+		if d.Desired {
+			if err := h.start(d); err != nil {
+				h.retry(d, err)
+			}
+		}
+	}
+	h.mu.Unlock()
 	return h, nil
 }
 func (h *Host) path(id, file string) string { return filepath.Join(h.Root, id, file) }
@@ -157,6 +191,7 @@ func (h *Host) checkImage(d Definition) error {
 }
 
 type Report struct {
+	Fabric    string   `json:"fabric,omitempty"`
 	Volumes   []Volume `json:"volumes"`
 	Memory    int      `json:"memoryMiB"`
 	Slots     int      `json:"slots"`
@@ -188,6 +223,12 @@ func (h *Host) usage() Report {
 func (h *Host) report() Report {
 	r := h.usage()
 	r.Images = h.images()
+	if h.lan.fabric != nil {
+		r.Fabric = h.lan.fabric.id
+	}
+	if h.lan.mesh != nil {
+		r.Fabric = "tls-" + h.lan.mesh.name
+	}
 	r.Volumes = []Volume{}
 	for _, v := range h.volumes {
 		r.Volumes = append(r.Volumes, v)
@@ -251,6 +292,9 @@ func (h *Host) define(spec Definition) (*domain, error) {
 }
 
 func (h *Host) remove(d *domain) error {
+	if d.Ingress != nil {
+		return errors.New("release floating address before deletion")
+	}
 	if h.attached(d.ID) != "" {
 		return errors.New("detach volume before deleting domain")
 	}
@@ -273,8 +317,8 @@ func (h *Host) remove(d *domain) error {
 	return os.RemoveAll(trash)
 }
 
-func (h *Host) checkDisk(d *domain) error {
-	info, err := os.Lstat(h.path(d.ID, "disk.raw"))
+func checkDiskAt(d *domain, dir string) error {
+	info, err := os.Lstat(filepath.Join(dir, "disk.raw"))
 	if err != nil || !info.Mode().IsRegular() || info.Size() != int64(d.Disk)<<20 {
 		return errors.New("missing data disk or unexpected size")
 	}

@@ -1,0 +1,277 @@
+package host
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// Both node roots must be siblings on one local filesystem. A single atomic
+// directory rename commits ownership of disk, snapshot and restart policy.
+// The destination keeps its CPUs paused until that rename is visible.
+type transfer struct {
+	From           string
+	ID             string
+	Marker         string
+	Accel          string
+	Kernel, Initrd string
+}
+type message struct {
+	Stage string
+	Error string
+}
+
+func digest(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	sum := sha256.New()
+	_, err = io.Copy(sum, f)
+	return fmt.Sprintf("%x", sum.Sum(nil)), err
+}
+func (h *Host) fingerprints(d *domain) (string, string, error) {
+	kernel, err := digest(filepath.Join(h.Images, d.Image))
+	if err != nil {
+		return "", "", err
+	}
+	initrd, err := digest(filepath.Join(h.Images, d.initrd()))
+	return kernel, initrd, err
+}
+func (m *monitor) waitTransfer(ctx context.Context) error {
+	end := time.Now().Add(23 * time.Second)
+	for time.Now().Before(end) {
+		var reply struct {
+			Status string
+			Reason string `json:"error-desc"`
+		}
+		if err := m.run("query-migrate", nil, &reply); err != nil {
+			return err
+		}
+		switch reply.Status {
+		case "completed":
+			return nil
+		case "failed", "cancelled":
+			return fmt.Errorf("migration %s: %s", reply.Status, reply.Reason)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	return errors.New("migration timed out")
+}
+func expect(dec *json.Decoder, stage string) error {
+	var reply message
+	if err := dec.Decode(&reply); err != nil {
+		return fmt.Errorf("waiting for %s: %w", stage, err)
+	}
+	if reply.Error != "" {
+		return errors.New(reply.Error)
+	}
+	if reply.Stage != stage {
+		return errors.New("unexpected migration stage")
+	}
+	return nil
+}
+func (h *Host) migrate(d *domain, target string) error {
+	if d.State != "running" || d.proc == nil || d.proc.qmp == nil || h.attached(d.ID) != "" {
+		return errors.New("migration requires running x86 without a local volume")
+	}
+	dest := filepath.Dir(target)
+	if !filepath.IsAbs(target) || filepath.Base(target) != "reef.sock" || dest == h.Root || filepath.Dir(dest) != filepath.Dir(h.Root) || !name.MatchString(filepath.Base(dest)) {
+		return errors.New("require a different sibling node")
+	}
+	dir := h.path(d.ID, "")
+	marker, err := os.CreateTemp(dir, ".move-")
+	if err != nil {
+		return err
+	}
+	marker.Close()
+	defer os.Remove(marker.Name())
+	kernel, initrd, err := h.fingerprints(d)
+	if err != nil {
+		return err
+	}
+	request := transfer{filepath.Base(h.Root), d.ID, filepath.Base(marker.Name()), d.Accelerator, kernel, initrd}
+	payload, _ := json.Marshal(request)
+	client := http.Client{Timeout: 38 * time.Second, Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", target)
+	}}}
+	res, err := client.Post("http://reef/v1/incoming", "application/json", bytes.NewReader(payload))
+	if err != nil {
+		return errors.New("destination unavailable")
+	}
+	defer res.Body.Close()
+	dec := json.NewDecoder(io.LimitReader(res.Body, 8192))
+	if err = expect(dec, "ready"); err != nil {
+		return err
+	}
+	monitor := d.proc.qmp
+	uri := "unix:" + filepath.Join(dest, request.Marker)
+	if err = monitor.run("migrate", map[string]string{"uri": uri}, nil); err != nil {
+		return err
+	}
+	if err = monitor.waitTransfer(context.Background()); err != nil {
+		_ = monitor.run("migrate_cancel", nil, nil)
+		var state struct{ Running bool }
+		if monitor.run("query-status", nil, &state) != nil || !state.Running {
+			h.stop(d)
+			d.State = "error"
+			d.Error = err.Error()
+		}
+		return err
+	}
+	// The source is now in postmigrate. It must never be resumed as a second writer.
+	if err = h.stop(d); err != nil {
+		return err
+	}
+	if err = expect(dec, "paused"); err != nil {
+		return err
+	}
+	final := filepath.Join(dest, d.ID)
+	if _, err = os.Lstat(final); !os.IsNotExist(err) {
+		return errors.New("destination directory already exists")
+	}
+	if err = os.Rename(dir, final); err != nil {
+		return err
+	}
+	delete(h.machines, d.ID)
+	os.Remove(filepath.Join(final, request.Marker))
+	if err = expect(dec, "running"); err != nil {
+		return fmt.Errorf("ownership moved, check destination: %w", err)
+	}
+	return nil
+}
+
+// Only trusted host agents use this private Unix endpoint. Stream progress to
+// the sender while holding the lifecycle lock. Reject opposite moves promptly.
+func (h *Host) receive(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	send := func(msg message) error {
+		if err := json.NewEncoder(w).Encode(msg); err != nil {
+			return err
+		}
+		return http.NewResponseController(w).Flush()
+	}
+	var req transfer
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req) != nil || !name.MatchString(req.From) || !name.MatchString(req.ID) || !strings.HasPrefix(req.Marker, ".move-") || !name.MatchString(strings.TrimPrefix(req.Marker, ".move-")) {
+		send(message{Error: "invalid migration request"})
+		return
+	}
+	if !h.mu.TryLock() {
+		send(message{Error: "destination busy"})
+		return
+	}
+	defer h.mu.Unlock()
+	if err := h.accept(r.Context(), req, send); err != nil {
+		send(message{Error: err.Error()})
+	}
+}
+func (h *Host) accept(ctx context.Context, req transfer, send func(message) error) error {
+	from := filepath.Join(filepath.Dir(h.Root), req.From)
+	src := filepath.Join(from, req.ID)
+	dst := h.path(req.ID, "")
+	if h.closing || h.machines[req.ID] != nil || from == h.Root {
+		return errors.New("destination unavailable or duplicate ID")
+	}
+	if _, err := os.Lstat(dst); !os.IsNotExist(err) {
+		return errors.New("duplicate destination")
+	}
+	info, err := os.Lstat(src)
+	if err != nil || !info.IsDir() {
+		return errors.New("source directory unavailable")
+	}
+	if st, err := os.Lstat(filepath.Join(src, req.Marker)); err != nil || !st.Mode().IsRegular() {
+		return errors.New("missing source reservation")
+	}
+	b, err := os.ReadFile(filepath.Join(src, "domain.json"))
+	var v View
+	if err != nil || json.Unmarshal(b, &v) != nil || v.ID != req.ID || !v.x86() || validate(v.Definition) != nil {
+		return errors.New("invalid incoming domain")
+	}
+	for _, existing := range h.machines {
+		if existing.Project == v.Project && strings.EqualFold(existing.Name, v.Name) {
+			return errors.New("duplicate domain name")
+		}
+	}
+	d := &domain{View: v}
+	if err = h.checkImage(v.Definition); err != nil {
+		return err
+	}
+	kernel, initrd, err := h.fingerprints(d)
+	if err != nil || kernel != req.Kernel || initrd != req.Initrd {
+		return errors.New("image content differs")
+	}
+	disk := v.Disk
+	_, err = os.Stat(filepath.Join(src, "checkpoint.raw"))
+	d.Snapshot = err == nil
+	if d.Snapshot {
+		disk += v.Disk
+	}
+	if h.usage().UsedDisk+disk > h.Storage {
+		return errors.New("insufficient target storage")
+	}
+	if err = h.boot(d, src, true); err != nil {
+		return fmt.Errorf("incoming boot: %w", err)
+	}
+	defer func() {
+		if h.machines[d.ID] != d && d.proc != nil {
+			h.stop(d)
+		}
+	}()
+	if d.Accelerator != req.Accel {
+		return errors.New("accelerator differs")
+	}
+	sock := filepath.Join(h.Root, req.Marker)
+	defer os.Remove(sock)
+	m := d.proc.qmp
+	if err = m.run("migrate-incoming", map[string]string{"uri": "unix:" + sock}, nil); err != nil {
+		return err
+	}
+	if err = send(message{Stage: "ready"}); err != nil {
+		return err
+	}
+	if err = m.waitTransfer(ctx); err != nil {
+		return err
+	}
+	var state struct{ Running bool }
+	if err = m.run("query-status", nil, &state); err != nil {
+		return err
+	}
+	if state.Running {
+		return errors.New("expected a paused migration target")
+	}
+	if err = send(message{Stage: "paused"}); err != nil {
+		return err
+	}
+	end := time.Now().Add(9 * time.Second)
+	for time.Now().Before(end) {
+		if moved, err := os.Lstat(dst); err == nil && os.SameFile(info, moved) {
+			h.machines[d.ID] = d
+			if err = m.forward(d.Ingress, true); err == nil {
+				err = m.run("cont", nil, nil)
+			}
+			if err != nil {
+				h.stop(d)
+				h.retry(d, err)
+				return err
+			}
+			return send(message{Stage: "running"})
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return errors.New("source did not commit ownership")
+}
