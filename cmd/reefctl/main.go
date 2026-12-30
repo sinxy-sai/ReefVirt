@@ -21,7 +21,7 @@ func main() {
 	sock := flag.String("socket", "state/reef.sock", "ReefVirt socket")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, `reefctl [-socket PATH] list | define FILE.json | COMMAND ID [TEXT]
-COMMAND: show start pause resume restart stop snapshot restore console send delete`)
+COMMAND: show start pause resume restart stop snapshot restore discard-snapshot console send delete`)
 	}
 	flag.Parse()
 	op, id := flag.Arg(0), flag.Arg(1)
@@ -51,7 +51,7 @@ COMMAND: show start pause resume restart stop snapshot restore console send dele
 		method = "POST"
 		path += "/console"
 		body, _ = json.Marshal(map[string]string{"text": flag.Arg(2) + "\r"})
-	case "start", "pause", "resume", "restart", "stop", "snapshot", "restore":
+	case "start", "pause", "resume", "restart", "stop", "snapshot", "restore", "discard-snapshot":
 		method = "POST"
 		path += "/" + op
 	default:
