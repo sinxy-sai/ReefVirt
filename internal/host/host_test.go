@@ -77,7 +77,7 @@ func TestLifecycle(t *testing.T) {
 
 func until(t *testing.T, h *Host, id, part string) {
 	t.Helper()
-	end := time.Now().Add(10 * time.Second)
+	end := time.Now().Add(35 * time.Second)
 	for {
 		body := call(t, h, "GET", "domains/"+id+"/console", "", 200)
 		if strings.Contains(body, part) {
@@ -220,5 +220,151 @@ func TestConfirmation(t *testing.T) {
 		if (err == nil) != (ack == 'R') {
 			t.Fatalf("ack %q: %v", ack, err)
 		}
+	}
+}
+
+func TestVolumeSafety(t *testing.T) {
+	c := config(t)
+	h := serve(t, c)
+	for _, id := range []string{"a", "b"} {
+		call(t, h, "POST", "domains", spec(id, id, "test.bin"), 201)
+	}
+	call(t, h, "POST", "volumes", `{"id":"vol","name":"data","project":"a","diskMiB":63}`, 409)
+	call(t, h, "POST", "volumes", `{"id":"vol","name":"data","project":"a","diskMiB":62}`, 201)
+	call(t, h, "POST", "volumes/vol/attach", `{"instance":"b"}`, 409)
+	call(t, h, "POST", "volumes/vol/attach", `{"instance":"a"}`, 200)
+	h.Close()
+	h = serve(t, c)
+	if h.usage().UsedDisk != 64 {
+		t.Fatal("volume not accounted for")
+	}
+	call(t, h, "DELETE", "volumes/vol", "", 409)
+	call(t, h, "DELETE", "domains/a", "", 409)
+	call(t, h, "POST", "volumes/vol/detach", `{"instance":"a"}`, 200)
+	call(t, h, "DELETE", "volumes/vol", "", 200)
+	if h.usage().UsedDisk != 2 {
+		t.Fatal("quota not released")
+	}
+}
+
+func TestX86(t *testing.T) {
+	if os.Getenv("TEST_QEMU") == "" {
+		t.Skip("set TEST_QEMU and X86_IMAGES")
+	}
+	c := config(t)
+	c.Binary = os.Getenv("MINNOWVM")
+	c.Images = os.Getenv("X86_IMAGES")
+	c.QEMU = os.Getenv("TEST_QEMU")
+	c.Memory = 512
+	h := serve(t, c)
+	call(t, h, "POST", "domains", `{"id":"pc","name":"pc","project":"a","network":"test","image":"debian.x86","cpus":2,"memoryMiB":256,"diskMiB":8}`, 201)
+	call(t, h, "POST", "volumes", `{"id":"vol","name":"data","project":"a","diskMiB":8}`, 201)
+	call(t, h, "POST", "volumes/vol/attach", `{"instance":"pc"}`, 200)
+	reply := call(t, h, "POST", "domains/pc/start", "", 200)
+	if !strings.Contains(reply, "accelerator") {
+		t.Fatal(reply)
+	}
+	call(t, h, "POST", "volumes/vol/detach", `{"instance":"pc"}`, 409)
+	for _, op := range []string{"pause", "resume"} {
+		call(t, h, "POST", "domains/pc/"+op, "", 200)
+	}
+	until(t, h, "pc", "GUEST-READY x86_64 CPUs=2")
+	call(t, h, "POST", "domains/pc/console", `{"text":"ls /dev/vd*\rip link\r"}`, 200)
+	until(t, h, "pc", "/dev/vdb")
+	until(t, h, "pc", "eth1:")
+}
+
+func TestRecovery(t *testing.T) {
+	if os.Getenv("MINNOWVM") == "" {
+		t.Skip("use make integration")
+	}
+	c := config(t)
+	c.Images = os.Getenv("IMAGES")
+	c.Binary = os.Getenv("MINNOWVM")
+	h := serve(t, c)
+	call(t, h, "POST", "domains", spec("a", "demo", "harbor.bin"), 201)
+	call(t, h, "POST", "domains/a/migrate", `{"target":"/x/reef.sock"}`, 409)
+	call(t, h, "POST", "domains/a/enable-recovery", "", 200)
+	call(t, h, "POST", "domains/a/start", "", 200)
+	until(t, h, "a", "Data disk online")
+	h.mu.Lock()
+	old := h.machines["a"].proc
+	err := old.cmd.Process.Kill()
+	h.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-old.done
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		h.mu.Lock()
+		curr := h.machines["a"].proc
+		h.mu.Unlock()
+		if curr != nil && curr != old {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("failed to recover")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	until(t, h, "a", "Data disk online")
+	h.Close()
+	h = serve(t, c)
+	until(t, h, "a", "Data disk online")
+	call(t, h, "POST", "domains/a/stop", "", 200)
+	h.Close()
+	h = serve(t, c)
+	if h.machines["a"].proc != nil || h.machines["a"].Desired {
+		t.Fatal("restarted after operator stop")
+	}
+}
+
+func TestIngressValidation(t *testing.T) {
+	i := Ingress{IP: "127.0.0.2", Group: "web", Rules: []Rule{{"tcp", 18080, 80}, {"udp", 18080, 53}}}
+	if !i.valid() {
+		t.Fatal("refused valid rules")
+	}
+	for _, ip := range []string{"0.0.0.0", "255.255.255.255", "::1", "127.0.0.2\nquit"} {
+		bad := i
+		bad.IP = ip
+		if bad.valid() {
+			t.Fatal(ip)
+		}
+	}
+	for _, rule := range []Rule{{"tcp", 18080, 8080}, {"http", 18880, 80}, {"tcp", 90, 22}, {"udp", 65536, 22}, {"udp", 3333, -1}} {
+		bad := i
+		bad.Rules = append(bad.Rules, rule)
+		if bad.valid() {
+			t.Fatal(rule)
+		}
+	}
+}
+
+func TestFabric(t *testing.T) {
+	if os.Getenv("MINNOWVM") == "" {
+		t.Skip("use make integration")
+	}
+	dir := t.TempDir()
+	a := config(t)
+	a.Binary = os.Getenv("MINNOWVM")
+	a.Images = os.Getenv("IMAGES")
+	a.Fabric = filepath.Join(dir, "fabric")
+	b := a
+	b.Root = filepath.Join(dir, "other")
+	left, right := serve(t, a), serve(t, b)
+	for id, project := range map[string]string{"b": "one", "c": "two"} {
+		call(t, right, "POST", "domains", spec(id, project, "harbor.bin"), 201)
+		call(t, right, "POST", "domains/"+id+"/start", "", 200)
+		until(t, right, id, "Data disk online")
+	}
+	call(t, left, "POST", "domains", spec("a", "one", "harbor.bin"), 201)
+	call(t, left, "POST", "domains/a/start", "", 200)
+	until(t, left, "a", "Data disk online")
+	left.lan.fabric.discover()
+	call(t, left, "POST", "domains/a/console", `{"text":"@"}`, 200)
+	until(t, right, "b", "[network] ping")
+	if strings.Contains(call(t, right, "GET", "domains/c/console", "", 200), "ping") {
+		t.Fatal("cross-project forwarding")
 	}
 }

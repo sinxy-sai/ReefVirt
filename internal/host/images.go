@@ -8,14 +8,17 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 )
+
+var initrdName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,80}\.initrd$`)
 
 // Import trusted operator images only. Publish with link(2) so concurrent
 // uploads never replace an existing image, even from another host agent.
 func (h *Host) importImage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	name := r.PathValue("name")
-	if !imageName.MatchString(name) {
+	if !imageName.MatchString(name) && !initrdName.MatchString(name) {
 		http.Error(w, `{"error":"invalid image name"}`, 400)
 		return
 	}
