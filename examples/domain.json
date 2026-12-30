@@ -1,0 +1,9 @@
+{
+  "id": "coral",
+  "project": "lab",
+  "name": "coral",
+  "network": "lagoon",
+  "image": "harbor.bin",
+  "memoryMiB": 16,
+  "diskMiB": 4
+}

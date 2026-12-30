@@ -1,0 +1,139 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/ReefVirt-Dark.svg">
+    <img src="assets/ReefVirt-Light.svg" width="132" alt="ReefVirt">
+  </picture>
+</p>
+
+# ReefVirt
+
+ReefVirt 是单台 Linux 计算节点的虚拟机管理服务。它通过私有 Unix 套接字接受 [ShoalStack](https://github.com/sinxy-sai/ShoalStack) 或 `reefctl` 的请求，为每台虚拟机启动一个 [MinnowVM](https://github.com/sinxy-sai/MinnowVM) 进程。管理服务、命令行与网络转发均使用 Go 标准库。
+
+## 从命令行启动一台虚拟机
+
+需要 Linux、Go 1.23 以上、Make、C++20 编译器。下例假定两个仓库位于同一父目录。本版需要 MinnowVM 0.3 及以上的控制通道。合并前请在 MinnowVM 检出 `feature/x86-and-data-disk`，在 ReefVirt 检出 `feature/fabric-and-ingress`。
+
+```bash
+make -C ../MinnowVM
+make
+mkdir -p state-images
+cp ../MinnowVM/build/harbor.bin state-images/
+bin/reefvirtd -vm ../MinnowVM/build/minnowvm -images state-images -state state
+```
+
+在同一目录打开第二个终端。
+
+```bash
+bin/reefctl define examples/domain.json
+bin/reefctl start coral
+bin/reefctl list
+bin/reefctl send coral 'hello #'
+bin/reefctl console coral
+bin/reefctl pause coral
+bin/reefctl resume coral
+bin/reefctl stop coral
+bin/reefctl snapshot coral
+```
+
+首次启动会收到 `hello 1`。再次启动后发送 `#` 应看到计数增加。关机后可运行 `bin/reefctl restore coral` 恢复快照。使用 `bin/reefctl -socket PATH list` 连接其他实例。
+
+## 管理模型
+
+| 模块 | 行为 |
+| --- | --- |
+| 定义 | [示例 JSON](examples/domain.json) 给出名称、ID、项目、网络、镜像、内存与磁盘。定义原子发布，服务重启后默认关机，可启用自动恢复 |
+| 容量 | 默认 8 个运行槽位、1024 MiB RAM、4096 MiB 逻辑磁盘。通过 `-slots`、`-memory` 和 `-storage` 调整。暂停保留资源，关机释放内存和槽位 |
+| 磁盘 | 每台实例有独立的稀疏 raw 数据盘，容量 1 至 1024 MiB。关机时可原子替换一份完整快照，快照按同等容量计入存储。请为临时复制保留物理磁盘空间 |
+| 网络 | RV32 通过数据报端口接入，x86 使用带长度前缀的流。按项目与网络名隔离。默认仅限本节点，可启用多节点互联 |
+| 控制台 | 保留本次启动的最近 64 KiB 输出。输入请求最多 1024 字节，队列满时拒绝写入。日志位于内存中，主机服务退出时清空 |
+| 镜像 | `.bin` 为原始程序，`.linux` 传入 `console=ttyS0 rdinit=/bin/sh`。仅使用可信客机，镜像文件名区分大小写，禁止路径或符号链接 |
+
+RV32 的 `start` 成功表示模拟器已加载镜像和设备并执行首批指令。客机完成引导后才会出现串口提示符。`pause` 与 `resume` 通过专用控制通道冻结和恢复客机时钟、CPU 和设备轮询。`stop` 与 `restart` 为强制操作，未落盘数据可能丢失。正常退出转为 `stopped`，模拟器出错转为 `error`。删除关机实例时一并删除数据盘及快照。停止管理服务会结束它的客机，保留磁盘和定义。
+
+## HTTP v1
+
+套接字默认为 `state/reef.sock`。文件系统权限就是授权边界，持有访问权的用户可管理该节点的所有项目。仅将它交给可信操作员和控制平面。
+
+```bash
+curl --unix-socket state/reef.sock http://reef/v1/host
+curl --unix-socket state/reef.sock -X PUT --data-binary @state-images/harbor.bin \
+  http://reef/v1/images/second.bin
+```
+
+| 方法和路径 | 语义 |
+| --- | --- |
+| `GET /v1/host` | 返回节点容量、镜像清单、域状态、CPU 时间与端口字节计数 |
+| `PUT /v1/images/{name}` | 原始字节流，4 B 至 64 MiB，返回 SHA-256。禁止替换已有文件 |
+| `POST /v1/domains` | 接受定义，分配数据盘，初始状态 `stopped` |
+| `GET /v1/domains/{id}` | 域详情 |
+| `POST /v1/domains/{id}/{action}` | `start`、`pause`、`resume`、`restart`、`stop`、`snapshot`、`restore`、`discard-snapshot` |
+| `GET /v1/domains/{id}/console` | 返回 `{"text":"…"}` |
+| `POST /v1/domains/{id}/console` | 发送 `{"text":"uname -a\r"}` |
+| `DELETE /v1/domains/{id}` | 删除非运行实例 |
+
+## 测试
+
+```bash
+make test
+make integration MINNOW=../MinnowVM
+```
+
+`make test` 运行 Go 竞态检测与静态检查。`make integration` 额外启动三台真实客机，验证资源上限、暂停、恢复、重启、持久磁盘和跨项目网络隔离。需要允许创建 Unix 套接字的环境。
+
+当前实现采用本项目的 HTTP 接口与 MinnowVM 驱动，未提供 libvirt ABI 或不可信多租户沙箱。RV32 磁盘和网络依赖客机支持 MinnowVM MMIO 协议。可用同一个专用 Linux 用户运行三层服务，无需 root。
+
+[图标预览](ReefVirt-Preview.png) · [浅色和深色 SVG](assets) · [透明 PNG](png) · [带底色版本](backgrounds)
+
+### 受管启动与磁盘保护
+
+- `reefvirtd` 在子进程的文件描述符 4 上传递私有控制通道。RV32 启动最多等待 10 秒，暂停与继续各等待 3 秒。收到错误确认、超时或通道断开时会回收进程及网络端口。此时请查看 `reefctl console ID` 的本次启动日志。仅支持具备该握手的 [MinnowVM](https://github.com/sinxy-sai/MinnowVM/pull/3)。
+- 创建快照前会验证源盘容量。恢复时先校验快照，再替换数据盘，因此可以用完好的快照修复截断或缺失的磁盘。对正在被 MinnowVM 独占的磁盘，快照、恢复与删除实例会返回冲突。
+- 只需释放快照占用的容量时，先关机，再执行 `bin/reefctl discard-snapshot coral`。这会删除唯一的快照并立即释放存储配额，实例定义和当前数据盘保持原样。重复删除会返回 HTTP 409。
+
+### x86 与独立云硬盘
+
+给 reefvirtd 指定 `-qemu /usr/bin/qemu-system-x86_64 -accel auto`。按 MinnowVM 的 scripts/x86-images.sh 准备 debian.x86 和 debian.initrd 两个文件，缺少配对文件或后端时不发布 x86 镜像。定义中可传 `"cpus":2` 和 `"memoryMiB":256`。使用 QMP 协商、查询加速器并继续执行后才报告 running，客机系统稍后完成引导。可用 `TEST_QEMU=/绝对路径/qemu-system-x86_64 X86_IMAGES=/绝对路径/images make integration` 实测。
+
+- POST /v1/volumes 接受 `{"id":"vol1","project":"demo","name":"data","diskMiB":16}`。
+- POST /v1/volumes/vol1/attach 与 detach 接受 `{"instance":"vm1"}`，仅限同节点、同项目、已停机实例，每台一块附加盘。
+- GET /v1/host 的 volumes 列出关联关系。DELETE /v1/volumes/vol1 仅删除已卸载的卷。卷单独计入存储，不随实例快照回滚。x86 双盘依次为 vda、vdb。
+
+### 在线迁移和自动恢复
+
+运行中的 x86 客机支持 QMP 预复制。两个节点的私有状态目录应为同一文件系统下的同级目录，例如 /srv/reef/node-a 和 /srv/reef/node-b，名称使用普通标识符。两端须使用兼容的 QEMU、相同的加速器及内容一致的镜像。需先卸载节点本地独立卷。仅在可信本机通过私有套接字调用。
+
+```bash
+curl --unix-socket /srv/reef/node-a/reef.sock -d '{"target":"/srv/reef/node-b/reef.sock"}' http://reef/v1/domains/pc/migrate
+```
+
+目标先以暂停状态接收 RAM 和设备状态，源端确认完成后退出。原子重命名整个实例目录转移磁盘、快照和启动策略，然后目标恢复执行。迁移过程中会阻塞两节点的管理操作。若在交接时收到错误，以实际持有实例目录的节点为准，检查实例状态后再启动。串口历史及已有网络连接不保证迁移。仅支持同机节点，无远程磁盘复制。
+
+对 /v1/domains/{id}/enable-recovery 或 disable-recovery 发起 POST，可切换恢复策略（默认关闭）。启用后，异常退出使用 1、2、4、8 秒退避重试。重启代理时只拉起之前希望保持运行的实例。手动 stop 清除运行意图。该路径从磁盘重新启动，内存状态只在成功在线迁移时保留。
+
+### 二层互联
+
+默认网络只在本节点内有效。可选以下一种方式连接多个节点。代理根据虚拟机定义写入项目与网络标签。收到的远端帧只投递给匹配的本地端口，不再转发到其他节点。所有节点管理员都必须互相信任，拥塞时可能丢帧。没有内置 DHCP，测试镜像可在 eth0 配置同一子网内的不同地址。
+
+- 同机节点可指定相同的 `-fabric /srv/reef/lan`，使用仅代理用户可访问的 0700 目录和 Unix 数据报。节点名单自动刷新。
+- 不同宿主可用 `-mesh /etc/reef/mesh.json` 配置双向认证的 TLS 1.3 连接。各节点列出其他所有节点，使用同一个网络名称和专用 CA。每台机器持有自己的证书和私钥，证书需允许客户端和服务端认证，SAN 与对端访问地址一致。防火墙只对受信任节点放行监听端口。该通道只传输网络帧，管理接口仍为私有 Unix 套接字。
+
+```json
+{
+  "name": "lab",
+  "listen": "10.0.0.11:7431",
+  "peers": ["10.0.0.12:7431"],
+  "ca": "/etc/reef/ca.pem",
+  "cert": "/etc/reef/node-a.pem",
+  "key": "/etc/reef/node-a.key"
+}
+```
+
+### x86 公网侧入站
+
+可信控制器为实例配置单个宿主 IPv4 地址与端口白名单。QEMU 的隔离用户网络将允许的 TCP/UDP 端口转发至客机第二张网卡 10.0.2.15。默认没有监听端口。POST /v1/domains/{id}/ingress 接受以下请求，使用 `{"ingress":null}` 解绑。策略随定义保存，关机后停止转发，重启和迁移后重新应用。绑定失败时回滚已生效的端口。若控制通道丢失且无法确认回滚，则结束客机进程以关闭监听。
+
+```json
+{"ingress":{"ip":"127.0.0.2","group":"web","rules":[{"protocol":"tcp","port":18080,"guestPort":80}]}}
+```
+
+规则只控制弹性 IP 的新入站连接，不过滤同项目内网、已有连接和出站流量。请使用宿主实际拥有且专门预留的地址。仍需配置宿主防火墙。每组最多 16 条，宿主端口为 1024 至 65535，客机端口为 1 至 65535。

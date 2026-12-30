@@ -1,0 +1,176 @@
+package host
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+type Volume struct {
+	ID       string `json:"id"`
+	Project  string `json:"project"`
+	Name     string `json:"name"`
+	Disk     int    `json:"diskMiB"`
+	Attached string `json:"attachedTo,omitempty"`
+}
+
+func (h *Host) volumePath(id, file string) string { return filepath.Join(h.Root, ".volumes", id, file) }
+func (h *Host) attached(id string) string {
+	for _, v := range h.volumes {
+		if v.Attached == id {
+			return v.ID
+		}
+	}
+	return ""
+}
+func (v Volume) valid() bool {
+	return name.MatchString(v.ID) && name.MatchString(v.Project) && name.MatchString(v.Name) && v.Disk >= 1 && v.Disk <= 1024
+}
+func (h *Host) validVolume(v Volume) bool {
+	st, err := os.Lstat(h.volumePath(v.ID, "disk.raw"))
+	return err == nil && st.Mode().IsRegular() && st.Size() == int64(v.Disk)<<20
+}
+func (h *Host) loadVolumes() error {
+	h.volumes = make(map[string]Volume)
+	dir := h.volumePath("", "")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !name.MatchString(e.Name()) {
+			continue
+		}
+		var v Volume
+		data, err := os.ReadFile(h.volumePath(e.Name(), "volume.json"))
+		if err != nil || json.Unmarshal(data, &v) != nil || !v.valid() || v.ID != e.Name() || !h.validVolume(v) {
+			return errors.New("invalid volume: " + e.Name())
+		}
+		if v.Attached != "" {
+			d := h.machines[v.Attached]
+			if d == nil || d.Project != v.Project || h.attached(d.ID) != "" {
+				return errors.New("inconsistent attachment: " + v.ID)
+			}
+		}
+		h.volumes[v.ID] = v
+	}
+	return nil
+}
+func writeMetadata(dir, file string, v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".meta-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.Write(data); err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), filepath.Join(dir, file))
+}
+func (h *Host) createVolume(v Volume) error {
+	if !v.valid() || v.Attached != "" || h.usage().UsedDisk+v.Disk > h.Storage {
+		return errors.New("invalid volume or insufficient space")
+	}
+	for _, other := range h.volumes {
+		if v.ID == other.ID || v.Project == other.Project && strings.EqualFold(v.Name, other.Name) {
+			return errors.New("volume already exists")
+		}
+	}
+	dir, err := os.MkdirTemp(h.volumePath("", ""), ".new-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	disk, err := os.OpenFile(filepath.Join(dir, "disk.raw"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	err = disk.Truncate(int64(v.Disk) << 20)
+	disk.Close()
+	if err != nil {
+		return err
+	}
+	if err = writeMetadata(dir, "volume.json", v); err != nil {
+		return err
+	}
+	if err = os.Rename(dir, h.volumePath(v.ID, "")); err != nil {
+		return err
+	}
+	h.volumes[v.ID] = v
+	return nil
+}
+func (h *Host) volumeRoute(r *http.Request, b []byte) (any, int, error) {
+	id := r.PathValue("id")
+	if id == "" {
+		var v Volume
+		if json.Unmarshal(b, &v) != nil {
+			return nil, 400, errors.New("invalid volume")
+		}
+		if err := h.createVolume(v); err != nil {
+			return nil, 409, err
+		}
+		return v, 201, nil
+	}
+	v, ok := h.volumes[id]
+	if !ok {
+		return nil, 404, errors.New("unknown volume")
+	}
+	if r.Method == "DELETE" {
+		if v.Attached != "" {
+			return nil, 409, errors.New("volume in use")
+		}
+		dst := h.volumePath(".removing-"+id, "")
+		if err := os.Rename(h.volumePath(id, ""), dst); err != nil {
+			return nil, 409, err
+		}
+		delete(h.volumes, id)
+		if err := os.RemoveAll(dst); err != nil {
+			return nil, 500, err
+		}
+		return struct{}{}, 200, nil
+	}
+	var req struct{ Instance string }
+	if json.Unmarshal(b, &req) != nil {
+		return nil, 400, errors.New("expected instance")
+	}
+	d := h.machines[req.Instance]
+	if d == nil || d.Project != v.Project || d.proc != nil {
+		return nil, 409, errors.New("require a stopped domain in the same project")
+	}
+	switch r.PathValue("action") {
+	case "attach":
+		if v.Attached != "" || h.attached(d.ID) != "" || !h.validVolume(v) {
+			return nil, 409, errors.New("volume or device unavailable")
+		}
+		v.Attached = d.ID
+	case "detach":
+		if v.Attached != d.ID {
+			return nil, 409, errors.New("attachment mismatch")
+		}
+		v.Attached = ""
+	default:
+		return nil, 400, errors.New("invalid volume action")
+	}
+	if err := writeMetadata(h.volumePath(id, ""), "volume.json", v); err != nil {
+		return nil, 500, err
+	}
+	h.volumes[id] = v
+	return v, 200, nil
+}

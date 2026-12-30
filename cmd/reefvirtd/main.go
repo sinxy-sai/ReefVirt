@@ -1,0 +1,82 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"github.com/sinxy-sai/ReefVirt/internal/host"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+)
+
+func absolute(s string) string {
+	p, err := filepath.Abs(s)
+	if err != nil {
+		log.Fatal(err)
+	}
+	return p
+}
+func main() {
+	var c host.Config
+	flag.StringVar(&c.Root, "state", "state", "private state directory (also holds reef.sock)")
+	flag.StringVar(&c.Images, "images", "images", "directory of trusted *.bin and *.linux images")
+	flag.StringVar(&c.Binary, "vm", "minnowvm", "MinnowVM executable")
+	flag.StringVar(&c.QEMU, "qemu", "", "optional qemu-system-x86_64 executable")
+	flag.StringVar(&c.Accel, "accel", "auto", "auto, kvm or tcg")
+	flag.StringVar(&c.Mesh, "mesh", "", "optional JSON configuration for mutually authenticated node links")
+	flag.StringVar(&c.Fabric, "fabric", "", "private directory for a shared L2 fabric")
+	flag.IntVar(&c.Memory, "memory", 1024, "pool size in MiB")
+	flag.IntVar(&c.Storage, "storage", 4096, "logical storage in MiB")
+	flag.IntVar(&c.Slots, "slots", 8, "active machines")
+	flag.Parse()
+	exe, err := exec.LookPath(c.Binary)
+	if err != nil {
+		log.Fatal(err)
+	}
+	c.Root = absolute(c.Root)
+	c.Images = absolute(c.Images)
+	if c.Fabric != "" {
+		c.Fabric = absolute(c.Fabric)
+	}
+	c.Binary = absolute(exe)
+	if c.QEMU != "" {
+		q, err := exec.LookPath(c.QEMU)
+		if err != nil {
+			log.Fatal(err)
+		}
+		c.QEMU = absolute(q)
+	}
+	syscall.Umask(0077)
+	if _, err := os.ReadDir(c.Images); err != nil {
+		log.Fatal(err)
+	}
+	h, err := host.Open(c)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer h.Close()
+	sock := filepath.Join(c.Root, "reef.sock")
+	if info, err := os.Lstat(sock); err == nil && info.Mode()&os.ModeSocket != 0 {
+		if err = os.Remove(sock); err != nil {
+			log.Fatal(err)
+		}
+	}
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		log.Fatal(err)
+	}
+	s := http.Server{Handler: h.Handler(), ReadTimeout: 5 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second}
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+	go func() { <-ctx.Done(); s.Close() }()
+	log.Println("ReefVirt listening on", sock)
+	if err = s.Serve(ln); err != http.ErrServerClosed {
+		log.Print(err)
+	}
+}
