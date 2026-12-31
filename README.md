@@ -137,3 +137,7 @@ curl --unix-socket /srv/reef/node-a/reef.sock -d '{"target":"/srv/reef/node-b/re
 ```
 
 规则只控制弹性 IP 的新入站连接，不过滤同项目内网、已有连接和出站流量。请使用宿主实际拥有且专门预留的地址。仍需配置宿主防火墙。每组最多 16 条，宿主端口为 1024 至 65535，客机端口为 1 至 65535。
+
+## x86 系统盘
+
+使用新版 MinnowVM。节点启动参数示例 `-qemu qemu-system-x86_64 -memory 16384 -storage 204800 -uefi-code /usr/share/OVMF/OVMF_CODE_4M.fd -uefi-vars /usr/share/OVMF/OVMF_VARS_4M.fd`。上传可信独立的 .raw、.qcow2 或 .iso 文件（最大 64 GiB），按原 API 定义实例，支持 1–16 vCPU、128–16384 MiB 内存、最大 2 TiB 系统盘，受池容量限制。可传 `"uefi":true`。QCOW2 用 qemu-img 转换成独立稀疏 RAW，拒绝缩小和外部数据源。ISO 安装后停机 POST /v1/domains/{id}/eject。可选 seed 对象含 sshKey、userData、networkConfig，依赖 genisoimage。种子光盘含明文初始化数据，避免写入长期凭据。大镜像转换期间节点会串行等待，请预留时间及空间。

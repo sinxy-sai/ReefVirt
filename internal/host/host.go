@@ -18,11 +18,14 @@ import (
 )
 
 type Config struct {
+	Firmware, Vars                    string
 	Fabric, Mesh                      string
 	Root, Images, Binary, QEMU, Accel string
 	Memory, Slots, Storage            int
 }
 type Definition struct {
+	UEFI    bool   `json:"uefi,omitempty"`
+	Seed    *Seed  `json:"seed,omitempty"`
 	CPUs    int    `json:"cpus,omitempty"`
 	ID      string `json:"id"`
 	Project string `json:"project"`
@@ -65,7 +68,7 @@ type Host struct {
 }
 
 var name = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$`)
-var imageName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,80}\.(bin|linux|x86)$`)
+var imageName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,80}\.(bin|linux|x86|qcow2|iso|raw)$`)
 
 func validate(d Definition) error {
 	if !name.MatchString(d.ID) || !name.MatchString(d.Project) ||
@@ -75,7 +78,7 @@ func validate(d Definition) error {
 	if d.CPUs < 0 || d.CPUs > 16 || (!d.x86() && d.CPUs > 1) || (d.x86() && d.Memory < 128) {
 		return errors.New("unsupported vCPU or memory configuration")
 	}
-	if d.Memory < 2 || d.Memory > 512 || d.Disk < 1 || d.Disk > 1024 {
+	if d.Memory < 2 || d.Memory > 16384 || d.Disk < 1 || d.Disk > 2097152 || (!d.x86() && (d.Memory > 512 || d.Disk > 1024 || d.Seed != nil || d.UEFI)) {
 		return errors.New("memory or disk size out of range")
 	}
 	return nil
@@ -166,7 +169,7 @@ func (h *Host) images() []string {
 	entries, _ := os.ReadDir(h.Images)
 	for _, e := range entries {
 		if imageName.MatchString(e.Name()) && e.Type().IsRegular() {
-			if strings.HasSuffix(e.Name(), ".x86") && h.checkImage(Definition{Image: e.Name(), Memory: 512}) != nil {
+			if (Definition{Image: e.Name()}).x86() && h.checkImage(Definition{Image: e.Name(), Memory: 512}) != nil {
 				continue
 			}
 			list = append(list, e.Name())
@@ -174,10 +177,16 @@ func (h *Host) images() []string {
 	}
 	return list
 }
-func (d Definition) x86() bool      { return strings.HasSuffix(d.Image, ".x86") }
+func (d Definition) x86() bool      { return d.media() || strings.HasSuffix(d.Image, ".x86") }
 func (d Definition) initrd() string { return strings.TrimSuffix(d.Image, ".x86") + ".initrd" }
 func (h *Host) checkImage(d Definition) error {
 	info, err := os.Lstat(filepath.Join(h.Images, d.Image))
+	if d.media() {
+		if h.QEMU == "" || err != nil || !info.Mode().IsRegular() || info.Size() < 4 {
+			return errors.New("missing disk image or QEMU")
+		}
+		return nil
+	}
 	if err != nil || !info.Mode().IsRegular() || info.Size() < 4 || info.Size() > int64(d.Memory<<20)-65536 {
 		return errors.New("unavailable image or insufficient RAM")
 	}
@@ -268,15 +277,10 @@ func (h *Host) define(spec Definition) (*domain, error) {
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
-	disk, err := os.OpenFile(filepath.Join(dir, "disk.raw"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
+	if err = h.provision(dir, spec); err != nil {
 		return nil, err
 	}
-	err = disk.Truncate(int64(spec.Disk) << 20)
-	disk.Close()
-	if err != nil {
-		return nil, err
-	}
+	d.Seed = nil
 	data, err := json.MarshalIndent(d.View, "", "  ")
 	if err != nil {
 		return nil, err

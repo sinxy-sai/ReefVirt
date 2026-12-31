@@ -34,7 +34,13 @@ func main() {
 	flag.IntVar(&c.Memory, "memory", 1024, "pool size in MiB")
 	flag.IntVar(&c.Storage, "storage", 4096, "logical storage in MiB")
 	flag.IntVar(&c.Slots, "slots", 8, "active machines")
+	flag.StringVar(&c.Firmware, "uefi-code", "", "OVMF code")
+	flag.StringVar(&c.Vars, "uefi-vars", "", "OVMF variables template")
 	flag.Parse()
+	if c.Firmware != "" && c.Vars != "" {
+		c.Firmware = absolute(c.Firmware)
+		c.Vars = absolute(c.Vars)
+	}
 	exe, err := exec.LookPath(c.Binary)
 	if err != nil {
 		log.Fatal(err)
@@ -71,7 +77,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	s := http.Server{Handler: h.Handler(), ReadTimeout: 5 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second}
+	s := http.Server{Handler: h.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Minute, WriteTimeout: 31 * time.Minute, IdleTimeout: 60 * time.Second}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	go func() { <-ctx.Done(); s.Close() }()

@@ -46,6 +46,9 @@ func (h *Host) fingerprints(d *domain) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
+	if d.media() {
+		return kernel, "disk", nil
+	}
 	initrd, err := digest(filepath.Join(h.Images, d.initrd()))
 	return kernel, initrd, err
 }
