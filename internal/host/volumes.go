@@ -3,6 +3,7 @@ package host
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -10,6 +11,8 @@ import (
 )
 
 type Volume struct {
+	Target   string `json:"movingTo,omitempty"`
+	ReadOnly bool   `json:"snapshot,omitempty"`
 	ID       string `json:"id"`
 	Project  string `json:"project"`
 	Name     string `json:"name"`
@@ -52,7 +55,7 @@ func (h *Host) loadVolumes() error {
 		}
 		var v Volume
 		data, err := os.ReadFile(h.volumePath(e.Name(), "volume.json"))
-		if err != nil || json.Unmarshal(data, &v) != nil || !v.valid() || v.ID != e.Name() || !h.validVolume(v) {
+		if err != nil || json.Unmarshal(data, &v) != nil || !v.valid() || v.ID != e.Name() || !h.replayGrowth(&v) || !h.validVolume(v) {
 			h.quarantine("volume", e.Name())
 			h.unsafeVolumes = true
 			continue
@@ -93,7 +96,7 @@ func writeMetadata(dir, file string, v any) error {
 	}
 	return os.Rename(f.Name(), filepath.Join(dir, file))
 }
-func (h *Host) createVolume(v Volume) error {
+func (h *Host) createVolume(v Volume, source ...io.Reader) error {
 	if h.maintenance || len(h.faults) > 0 {
 		return errors.New("repair quarantined resources first")
 	}
@@ -114,7 +117,16 @@ func (h *Host) createVolume(v Volume) error {
 	if err != nil {
 		return err
 	}
+	if len(source) > 0 {
+		if _, err = io.Copy(disk, source[0]); err != nil {
+			disk.Close()
+			return err
+		}
+	}
 	err = disk.Truncate(int64(v.Disk) << 20)
+	if err == nil {
+		err = disk.Sync()
+	}
 	disk.Close()
 	if err != nil {
 		return err
@@ -135,7 +147,7 @@ func (h *Host) volumeRoute(r *http.Request, b []byte) (any, int, error) {
 	id := r.PathValue("id")
 	if id == "" {
 		var v Volume
-		if json.Unmarshal(b, &v) != nil {
+		if json.Unmarshal(b, &v) != nil || v.Target != "" || v.ReadOnly {
 			return nil, 400, errors.New("invalid volume")
 		}
 		if err := h.createVolume(v); err != nil {
@@ -143,9 +155,35 @@ func (h *Host) volumeRoute(r *http.Request, b []byte) (any, int, error) {
 		}
 		return v, 201, nil
 	}
+	action := r.PathValue("action")
+	var q volumeOp
+	if action == "claim" {
+		if json.Unmarshal(b, &q) != nil {
+			return nil, 400, errors.New("invalid transfer")
+		}
+		v, e := h.claim(id, q)
+		if e != nil {
+			return nil, 409, e
+		}
+		return v, 200, nil
+	}
 	v, ok := h.volumes[id]
 	if !ok {
 		return nil, 404, errors.New("unknown volume")
+	}
+	switch action {
+	case "clone", "snapshot", "grow", "prepare", "cancel-move":
+		if json.Unmarshal(b, &q) != nil {
+			return nil, 400, errors.New("invalid volume operation")
+		}
+		result, e := h.modifyVolume(v, action, q)
+		if e != nil {
+			return nil, 409, e
+		}
+		return result, 200, nil
+	}
+	if v.Target != "" {
+		return nil, 409, errors.New("volume transferring")
 	}
 	if r.Method == "DELETE" {
 		if v.Attached != "" {
@@ -173,7 +211,7 @@ func (h *Host) volumeRoute(r *http.Request, b []byte) (any, int, error) {
 	}
 	switch strings.TrimPrefix(op, "hot-") {
 	case "attach":
-		if v.Attached != "" || !h.hasSlot(d) || !h.validVolume(v) {
+		if v.ReadOnly || v.Attached != "" || !h.hasSlot(d) || !h.validVolume(v) {
 			return nil, 409, errors.New("volume or device unavailable")
 		}
 		v.Attached = d.ID
