@@ -156,7 +156,7 @@ func (h *Host) migrate(d *domain, target string) error {
 	}
 	defer res.Body.Close()
 	dec := json.NewDecoder(io.LimitReader(res.Body, 8192))
-	if err = expect(dec, "profile-ready"); err != nil {
+	if err = expect(dec, "policy-ready"); err != nil {
 		return err
 	}
 	monitor := d.proc.qmp
@@ -274,6 +274,9 @@ func (h *Host) accept(ctx context.Context, req transfer, send func(message) erro
 		}
 	}
 	d := &domain{View: v}
+	if req.Profile.Isolation != h.isolation(d.Definition) {
+		return errors.New("migration policy mismatch")
+	}
 	if err = h.bootMedia(v.Definition, src); err != nil {
 		return err
 	}
@@ -311,7 +314,7 @@ func (h *Host) accept(ctx context.Context, req transfer, send func(message) erro
 	if err = m.run("migrate-incoming", map[string]string{"uri": "unix:" + sock}, nil); err != nil {
 		return err
 	}
-	if err = send(message{Stage: "profile-ready"}); err != nil {
+	if err = send(message{Stage: "policy-ready"}); err != nil {
 		return err
 	}
 	if err = m.waitTransfer(ctx, h.MigrationTimeout); err != nil {

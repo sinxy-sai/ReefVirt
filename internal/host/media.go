@@ -6,7 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
-	"os/exec"
+
 	"path/filepath"
 	"strings"
 )
@@ -45,7 +45,7 @@ func (h *Host) provision(dir string, s Definition) error {
 		if err := standalone(src, n); err != nil {
 			return err
 		}
-		if err := exec.Command("qemu-img", "convert", "-f", "qcow2", "-O", "raw", src, target).Run(); err != nil {
+		if err := h.provisionTool(s, dir, src, "qemu-img", "convert", "-f", "qcow2", "-O", "raw", src, target); err != nil {
 			return errors.New("qemu-img conversion failed")
 		}
 	}
@@ -87,7 +87,7 @@ func (h *Host) provision(dir string, s Definition) error {
 		}
 	}
 	if s.Seed != nil {
-		return makeSeed(dir, s)
+		return h.makeSeed(dir, s)
 	}
 	return nil
 }
@@ -98,7 +98,7 @@ type Seed struct {
 	Network  string `json:"networkConfig,omitempty"`
 }
 
-func makeSeed(dir string, s Definition) error {
+func (h *Host) makeSeed(dir string, s Definition) error {
 	tmp, err := os.MkdirTemp(dir, ".seed-")
 	if err != nil {
 		return err
@@ -118,7 +118,7 @@ func makeSeed(dir string, s Definition) error {
 			return e
 		}
 	}
-	return exec.Command("genisoimage", "-quiet", "-output", filepath.Join(dir, "seed.iso"), "-volid", "cidata", "-joliet", "-rock", tmp).Run()
+	return h.provisionTool(s, dir, "", "genisoimage", "-quiet", "-output", filepath.Join(dir, "seed.iso"), "-volid", "cidata", "-joliet", "-rock", tmp)
 }
 
 func (h *Host) bootArgs(d *domain, dir string) []string {
