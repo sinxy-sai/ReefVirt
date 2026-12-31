@@ -18,6 +18,7 @@ import (
 )
 
 type Config struct {
+	RemoteFile                        string
 	GuestServices                     bool
 	Firmware, Vars                    string
 	Fabric, Mesh                      string
@@ -59,6 +60,7 @@ type domain struct {
 	log      console
 }
 type Host struct {
+	remote *Remote
 	Config
 	mu       sync.Mutex
 	volumes  map[string]Volume
@@ -106,6 +108,13 @@ func Open(cfg Config) (*Host, error) {
 		return nil, errors.New("state already in use")
 	}
 	h := &Host{Config: cfg, machines: map[string]*domain{}, lock: lock}
+	if cfg.RemoteFile != "" {
+		h.remote, err = remoteConfig(cfg.RemoteFile, h.Root)
+		if err != nil {
+			lock.Close()
+			return nil, err
+		}
+	}
 	entries, err := os.ReadDir(h.Root)
 	if err != nil {
 		lock.Close()
