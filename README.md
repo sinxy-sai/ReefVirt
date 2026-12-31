@@ -219,3 +219,9 @@ remote 中 peers 对应的证书仅可访问迁移和心跳接口。可将 clien
 -zone 指定可用区，-vcpus 指定运行实例的 vCPU 总上限。requireKVM 规格只在有权限打开 KVM 的 QEMU 节点上启动，强制使用 KVM。镜像可通过管理通道 GET /v1/images/{name} 流式读取。PUT 可传 X-Shoal-Image-SHA256 在发布前核验摘要。定义中的 imageSHA256 会在创建时核对，直接内核启动还会在引导前核对主镜像。
 
 启用 -local-dhcp 后代理可在每台客机端口本地应答对应固定地址的 DHCP Discover 和 Request。实例定义需由控制器携带 fixedIP 和 lan 的 CIDR、Gateway、DNS。全网统一使用此模式时不需要通过 mesh 转发 DHCP 请求。请避免在同一网段同时运行多个地址分配服务。IPv4 网关和 DNS 服务仍需单独部署。
+
+### 数据卷扩容、快照与交接
+
+卸载后对 /v1/volumes/{id}/grow POST {"diskMiB":2048} 只扩不缩。先持久化目标大小，重新加载卷时完成中断的扩容。文件系统需在客机内另行扩展。snapshot 和 clone 接收新卷 id、name 及可选 diskMiB，制作完整副本。快照禁止直接挂载，从快照执行 clone 可生成新可写卷。
+
+同一共享池内用 prepare 和 claim 交接已卸载卷。向源端 POST /v1/volumes/{id}/prepare，向目标端 POST /v1/volumes/{id}/claim，正文均为 {"source":"node1","target":"node2","project":"default","poolID":"fleet"}。源端锁定后拒绝其他操作，目标端使用独占文件锁和原子目录移动。重新读取两端清单确定归属。若目标未接收，可在仍持有卷的节点 POST cancel-move 和空 JSON 对象解除锁定。要求同一文件系统、稳定锁和一致节点名。生产 NFS 和 CephFS 须单独验证。

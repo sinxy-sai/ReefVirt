@@ -45,6 +45,7 @@ func (h *Host) route(r *http.Request, b []byte) (any, int, error) {
 	if err := h.checkPool(); err != nil {
 		return nil, 503, err
 	}
+	h.trackMoves()
 	if h.closing {
 		return nil, 503, errors.New("host is stopping")
 	}
