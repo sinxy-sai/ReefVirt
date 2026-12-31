@@ -190,7 +190,7 @@ func (h *Host) boot(d *domain, dir string, incoming bool) error {
 	}
 	args := []string{"--managed", "--memory", fmt.Sprint(d.Memory), "--disk", disk, "--net-fd", "3", "--control-fd", "4"}
 	args = append(args, h.bootArgs(d, dir)...)
-	if vol != "" {
+	if vol != "" && !d.x86() {
 		args = append(args, "--data-disk", h.volumePath(vol, "disk.raw"))
 	}
 	if incoming {
@@ -235,7 +235,10 @@ func (h *Host) boot(d *domain, dir string, incoming bool) error {
 	if d.x86() {
 		qmp, d.Accelerator, err = openMonitor(control)
 		if err == nil && !incoming {
-			if err = qmp.forward(d.Ingress, true); err == nil {
+			if err = h.mountDisks(qmp, d.ID); err == nil {
+				err = qmp.forward(d.Ingress, true)
+			}
+			if err == nil {
 				err = qmp.run("cont", nil, nil)
 			}
 		}
@@ -340,7 +343,12 @@ func (h *Host) action(d *domain, action string) error {
 			return err
 		}
 		return h.action(d, "start")
+	case "backup":
+		return h.onlineCopy(d, true)
 	case "snapshot", "restore":
+		if action == "snapshot" && d.proc != nil {
+			return h.onlineCopy(d, false)
+		}
 		return h.checkpoint(d, action == "restore")
 	case "discard-snapshot":
 		return h.discardSnapshot(d)

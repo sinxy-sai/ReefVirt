@@ -18,6 +18,7 @@ import (
 )
 
 type Config struct {
+	BackupDir                         string
 	Pool, PoolID                      string
 	RemoteFile                        string
 	GuestServices                     bool

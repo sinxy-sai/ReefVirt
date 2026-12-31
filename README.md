@@ -165,3 +165,9 @@ curl --unix-socket /srv/reef/node-a/reef.sock -d '{"target":"/srv/reef/node-b/re
 ## 共享存储池
 
 由管理员在所有节点的 /srv/reef 挂载同一 NFSv4 或内核 CephFS 文件系统，启用分布式锁。确认挂载后仅初始化一次 `printf 'fleet\n' > /srv/reef/.reef-pool`。启动时加 `-state /srv/reef/node1 -pool nfs -pool-id fleet`，CephFS 使用 cephfs。posix 模式只检查标记，适合本机测试。池类型和 ID 随节点清单返回，缺失挂载、错误池和跨池迁移均拒绝。存储额度按节点划分，实际分配受文件系统可用空间限制。需操作者分配配额、配置故障隔离及备份，不在代理中保管挂载密钥。附加卷仍由创建节点独占。
+
+## 在线磁盘操作
+
+x86 实例支持最多八块数据卷，按卷 ID 排序，客机应按文件系统 UUID 挂载。传统 attach/detach 仍限停机。运行时 POST /v1/volumes/{id}/hot-attach 或 hot-detach，正文 `{"instance":"vm1"}`，需要客机 PCI 热插拔支持，分离前请在客机卸载。未确认的卸载保留卷，停机后可重新处理。
+
+运行中 x86 的 snapshot 通过 QMP 全量备份系统盘生成单个可恢复检查点，恢复需停机。另可指定 `-backups /private/export` 后执行 reefctl backup ID 生成带时间戳的独立 RAW 镜像，按系统盘重新导入。均为崩溃一致性，不含内存和数据盘。同步等待任务期间控制操作可能超时，先核对文件或实例状态，勿盲目重试。

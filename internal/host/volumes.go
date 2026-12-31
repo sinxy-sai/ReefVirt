@@ -26,8 +26,11 @@ func (h *Host) attached(id string) string {
 	}
 	return ""
 }
+func (h *Host) hasSlot(d *domain) bool {
+	return h.attached(d.ID) == "" || d.x86() && len(h.disks(d.ID)) < 8
+}
 func (v Volume) valid() bool {
-	return name.MatchString(v.ID) && name.MatchString(v.Project) && name.MatchString(v.Name) && v.Disk >= 1 && v.Disk <= 1024
+	return name.MatchString(v.ID) && name.MatchString(v.Project) && name.MatchString(v.Name) && v.Disk >= 1 && v.Disk <= 2097152
 }
 func (h *Host) validVolume(v Volume) bool {
 	st, err := os.Lstat(h.volumePath(v.ID, "disk.raw"))
@@ -54,7 +57,7 @@ func (h *Host) loadVolumes() error {
 		}
 		if v.Attached != "" {
 			d := h.machines[v.Attached]
-			if d == nil || d.Project != v.Project || h.attached(d.ID) != "" {
+			if d == nil || d.Project != v.Project || !h.hasSlot(d) {
 				return errors.New("inconsistent attachment: " + v.ID)
 			}
 		}
@@ -151,12 +154,14 @@ func (h *Host) volumeRoute(r *http.Request, b []byte) (any, int, error) {
 		return nil, 400, errors.New("expected instance")
 	}
 	d := h.machines[req.Instance]
-	if d == nil || d.Project != v.Project || d.proc != nil {
+	op := r.PathValue("action")
+	hot := strings.HasPrefix(op, "hot-")
+	if d == nil || d.Project != v.Project || hot && (d.State != "running" || d.proc == nil || d.proc.qmp == nil) || !hot && d.proc != nil {
 		return nil, 409, errors.New("require a stopped domain in the same project")
 	}
-	switch r.PathValue("action") {
+	switch strings.TrimPrefix(op, "hot-") {
 	case "attach":
-		if v.Attached != "" || h.attached(d.ID) != "" || !h.validVolume(v) {
+		if v.Attached != "" || !h.hasSlot(d) || !h.validVolume(v) {
 			return nil, 409, errors.New("volume or device unavailable")
 		}
 		v.Attached = d.ID
@@ -168,7 +173,17 @@ func (h *Host) volumeRoute(r *http.Request, b []byte) (any, int, error) {
 	default:
 		return nil, 400, errors.New("invalid volume action")
 	}
+	if hot {
+		if e := h.changeDisk(d.proc.qmp, id, v.Attached != ""); e != nil {
+			return nil, 409, e
+		}
+	}
 	if err := writeMetadata(h.volumePath(id, ""), "volume.json", v); err != nil {
+		if hot && v.Attached != "" {
+			if e := h.changeDisk(d.proc.qmp, id, false); e != nil {
+				h.stop(d)
+			}
+		}
 		return nil, 500, err
 	}
 	h.volumes[id] = v
