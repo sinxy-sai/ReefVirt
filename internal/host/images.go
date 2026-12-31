@@ -42,6 +42,10 @@ func (h *Host) importImage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"incomplete image or size outside accepted range"}`, 400)
 		return
 	}
+	if expect := r.Header.Get("X-Shoal-Image-SHA256"); expect != "" && expect != hex.EncodeToString(sum.Sum(nil)) {
+		http.Error(w, `{"error":"image digest mismatch"}`, 409)
+		return
+	}
 	h.mu.Lock()
 	if err = h.fence(r, true); err == nil {
 		err = os.Link(f.Name(), filepath.Join(h.Images, name))
@@ -53,4 +57,27 @@ func (h *Host) importImage(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusCreated)
 	json.NewEncoder(w).Encode(map[string]any{"name": name, "bytes": n, "sha256": hex.EncodeToString(sum.Sum(nil))})
+}
+
+// Stream only immutable, regular operator images over the management plane.
+func (h *Host) exportImage(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if !imageName.MatchString(name) && !initrdName.MatchString(name) {
+		http.NotFound(w, r)
+		return
+	}
+	p := filepath.Join(h.Images, name)
+	st, e := os.Lstat(p)
+	if e != nil || !st.Mode().IsRegular() {
+		http.NotFound(w, r)
+		return
+	}
+	f, e := os.Open(p)
+	if e != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	http.ServeContent(w, r, name, st.ModTime(), f)
 }
