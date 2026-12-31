@@ -24,6 +24,7 @@ func absolute(s string) string {
 }
 func main() {
 	var c host.Config
+	flag.BoolVar(&c.RequireEpoch, "require-epoch", false, "require monotonic controller revision for writes")
 	flag.StringVar(&c.Root, "state", "state", "private state directory (also holds reef.sock)")
 	flag.StringVar(&c.Images, "images", "images", "directory of trusted *.bin and *.linux images")
 	flag.StringVar(&c.Binary, "vm", "minnowvm", "MinnowVM executable")

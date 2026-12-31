@@ -18,6 +18,7 @@ import (
 
 func main() {
 	log.SetFlags(0)
+	epoch := flag.String("epoch", "", "current controller revision for writes")
 	sock := flag.String("socket", "state/reef.sock", "ReefVirt socket")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, `reefctl [-socket PATH] list | drain | activate | define FILE.json | COMMAND ID [TEXT]
@@ -69,6 +70,9 @@ COMMAND: shutdown display guest-ping guest-os guest-network eject show start pau
 	req, err := http.NewRequest(method, "http://reef"+path, bytes.NewReader(body))
 	if err != nil {
 		log.Fatal(err)
+	}
+	if *epoch != "" {
+		req.Header.Set("X-Shoal-Epoch", *epoch)
 	}
 	r, err := client.Do(req)
 	if err != nil {

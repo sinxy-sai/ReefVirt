@@ -14,6 +14,7 @@ import (
 )
 
 type Remote struct {
+	Observers                   []string
 	Listen, CA, Cert, Key, Name string
 	Clients                     []string
 	Peers                       map[string]string

@@ -156,7 +156,7 @@ curl --unix-socket /srv/reef/node-a/reef.sock -d '{"target":"/srv/reef/node-b/re
 {"name":"node1","listen":"10.0.0.1:9443","ca":"/etc/reef/ca.pem","cert":"/etc/reef/node.pem","key":"/etc/reef/node.key","clients":["controller","node2"],"peers":{"node2":"10.0.0.2:9443"}}
 ```
 
-控制器按节点名验证服务器，节点仅允许已登记 DNS SAN 的管理客户端。所有获准客户端都有完整的主机管理权限，限可信管理网。节点名必须与状态目录末级相同。GET /v1/heartbeat 返回节点身份、协议版本及服务端时间，供控制器注册校验与存活探测。
+控制器按节点名验证服务器，节点仅允许已登记 DNS SAN 的管理客户端。未列入 peers 或 observers 的获准客户端拥有完整的主机管理权限，限可信管理网。节点名必须与状态目录末级相同。GET /v1/heartbeat 返回节点身份、协议版本及服务端时间，供控制器注册校验与存活探测。
 
 ## 跨主机在线迁移
 
@@ -197,3 +197,9 @@ bin/reef-archive restore /backup/node1-v1 /restore/node1
 ```
 
 备份会检查状态锁并复制系统盘、卷、检查点、配置、种子和 UEFI 变量，恢复时校验文件清单与 SHA-256 后才发布新目录。备份可能包含明文初始化信息，放入加密存储并限制访问。校验和用于发现数据损坏。请另行同步外部镜像、固件、控制面、密钥和存储池标记。预留全部逻辑容量。隔离原节点后再启动恢复副本，不要并行启动两个副本。
+
+### 控制器任期和证书角色
+
+多控制器集群建议启用 -require-epoch，搭配 ShoalStack 的 -etcd 和 -fence。每台代理在同一生命周期锁内持久化接受过的最高 etcd 修订号，低于该值的写请求被拒绝。目标端只接受与已登记任期一致的迁入。使用独立 etcd 集群时不要复用原有状态目录，恢复 etcd 前应确保修订号向前推进。此机制只约束已获知新任期的节点，失联节点须在存储或电源层可靠隔离后再接管。
+
+remote 中 peers 对应的证书仅可访问迁移和心跳接口。可将 clients 中的其他只读身份加入 observers，仅允许读取节点清单及心跳。控制器应使用独立证书。运维工具 reefctl 可通过 -epoch 指定当前任期。

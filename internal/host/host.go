@@ -17,6 +17,7 @@ import (
 )
 
 type Config struct {
+	RequireEpoch                      bool
 	CgroupRoot                        string
 	PrivateNS                         bool
 	BackupDir                         string
@@ -63,6 +64,7 @@ type domain struct {
 	log      console
 }
 type Host struct {
+	epoch         uint64
 	faults        []string
 	maintenance   bool
 	unsafeVolumes bool
@@ -126,6 +128,10 @@ func Open(cfg Config) (*Host, error) {
 	} else if !os.IsNotExist(e) {
 		lock.Close()
 		return nil, e
+	}
+	if err = h.loadEpoch(); err != nil {
+		lock.Close()
+		return nil, err
 	}
 	if cfg.RemoteFile != "" {
 		h.remote, err = remoteConfig(cfg.RemoteFile, h.Root)
