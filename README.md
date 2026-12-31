@@ -225,3 +225,9 @@ remote 中 peers 对应的证书仅可访问迁移和心跳接口。可将 clien
 卸载后对 /v1/volumes/{id}/grow POST {"diskMiB":2048} 只扩不缩。先持久化目标大小，重新加载卷时完成中断的扩容。文件系统需在客机内另行扩展。snapshot 和 clone 接收新卷 id、name 及可选 diskMiB，制作完整副本。快照禁止直接挂载，从快照执行 clone 可生成新可写卷。
 
 同一共享池内用 prepare 和 claim 交接已卸载卷。向源端 POST /v1/volumes/{id}/prepare，向目标端 POST /v1/volumes/{id}/claim，正文均为 {"source":"node1","target":"node2","project":"default","poolID":"fleet"}。源端锁定后拒绝其他操作，目标端使用独占文件锁和原子目录移动。重新读取两端清单确定归属。若目标未接收，可在仍持有卷的节点 POST cancel-move 和空 JSON 对象解除锁定。要求同一文件系统、稳定锁和一致节点名。生产 NFS 和 CephFS 须单独验证。
+
+### 固定 x86 机型和迁移约束
+
+使用同一版本的 ReefVirt 和 MinnowVM，按节点设置 -machine、-cpu-model、-numa-nodes、-pin-cpus、-disk-iops 和 -hugepages。NUMA 节点必须平分每台客机的内存和 vCPU。绑核集合供整个进程使用。巨页与 jail 不能组合。CPU 为 host 时只允许 KVM 并禁止热迁移。
+
+迁移握手在传输内存前核对 QMP 返回的 QEMU 版本、机型、CPU 模型、NUMA 配置、固件摘要、磁盘限速与客机服务设置。混用旧版代理会拒绝迁移。两端可配置 -migration-timeout 2m，允许 20s 至 4m，默认 23s。网络、存储、物理 CPU 特性和 QEMU 构建选项仍需在部署时验证。

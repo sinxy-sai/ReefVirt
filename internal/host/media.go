@@ -122,6 +122,9 @@ func makeSeed(dir string, s Definition) error {
 }
 
 func (h *Host) bootArgs(d *domain, dir string) []string {
+	return h.bootArgsAt(d, dir, dir)
+}
+func (h *Host) bootArgsAt(d *domain, dir, mediaDir string) []string {
 	var a []string
 	if !d.media() {
 		a = append(a, "--kernel", filepath.Join(h.Images, d.Image))
@@ -134,10 +137,10 @@ func (h *Host) bootArgs(d *domain, dir string) []string {
 		}
 	}
 	if d.UEFI {
-		a = append(a, "--uefi", h.Firmware, "--uefi-vars", filepath.Join(dir, "vars.fd"))
+		a = append(a, "--uefi", h.Firmware, "--uefi-vars", filepath.Join(mediaDir, "vars.fd"))
 	}
 	if _, e := os.Stat(filepath.Join(dir, "seed.iso")); e == nil {
-		a = append(a, "--seed", filepath.Join(dir, "seed.iso"))
+		a = append(a, "--seed", filepath.Join(mediaDir, "seed.iso"))
 	}
 	return a
 }
