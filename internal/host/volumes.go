@@ -94,7 +94,7 @@ func writeMetadata(dir, file string, v any) error {
 	return os.Rename(f.Name(), filepath.Join(dir, file))
 }
 func (h *Host) createVolume(v Volume) error {
-	if len(h.faults) > 0 {
+	if h.maintenance || len(h.faults) > 0 {
 		return errors.New("repair quarantined resources first")
 	}
 	if !v.valid() || v.Attached != "" || h.usage().UsedDisk+v.Disk > h.diskBudget() {

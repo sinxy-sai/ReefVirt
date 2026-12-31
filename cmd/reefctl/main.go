@@ -20,18 +20,21 @@ func main() {
 	log.SetFlags(0)
 	sock := flag.String("socket", "state/reef.sock", "ReefVirt socket")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, `reefctl [-socket PATH] list | define FILE.json | COMMAND ID [TEXT]
+		fmt.Fprintln(os.Stderr, `reefctl [-socket PATH] list | drain | activate | define FILE.json | COMMAND ID [TEXT]
 COMMAND: shutdown display guest-ping guest-os guest-network eject show start pause resume restart stop snapshot restore discard-snapshot console send delete`)
 	}
 	flag.Parse()
 	op, id := flag.Arg(0), flag.Arg(1)
 	method, path := "GET", "/v1/domains/"+id
 	var body []byte
-	if op != "list" && op != "define" && !regexp.MustCompile(`^[A-Za-z0-9_-]+$`).MatchString(id) {
+	if op != "drain" && op != "activate" && op != "list" && op != "define" && !regexp.MustCompile(`^[A-Za-z0-9_-]+$`).MatchString(id) {
 		flag.Usage()
 		os.Exit(2)
 	}
 	switch op {
+	case "drain", "activate":
+		method = "POST"
+		path = "/v1/maintenance/" + op
 	case "list":
 		path = "/v1/host"
 	case "define":

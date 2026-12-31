@@ -2,6 +2,7 @@
 all:
 	go build -o bin/reefvirtd ./cmd/reefvirtd
 	go build -o bin/reefctl ./cmd/reefctl
+	go build -o bin/reef-archive ./cmd/reef-archive
 
 test:
 	go test -race ./...
