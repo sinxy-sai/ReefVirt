@@ -1,6 +1,8 @@
 package host
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -66,6 +68,7 @@ func (h *Host) hardwareArgs(d *domain) ([]string, error) {
 }
 
 type compatibility struct {
+	Isolation              [32]byte
 	CPU, Machine, Firmware string
 	Nodes, IOPS            int
 	GuestServices          bool
@@ -77,6 +80,7 @@ type compatibility struct {
 
 func (h *Host) compatibility(d *domain) (compatibility, error) {
 	c := compatibility{CPU: h.CPUModel, Machine: h.Machine, Nodes: h.Nodes, IOPS: h.IOPS, GuestServices: h.GuestServices}
+	c.Isolation = h.isolation(d.Definition)
 	if h.CPUModel == "host" {
 		return c, errors.New("choose a portable CPU model before migration")
 	}
@@ -91,4 +95,16 @@ func (h *Host) compatibility(d *domain) (compatibility, error) {
 		return c, fmt.Errorf("read QEMU version: %w", err)
 	}
 	return c, nil
+}
+
+// A compatible CPU alone is not sufficient. Migrations must retain
+// the same project-specific network and process protection settings.
+func (h *Host) isolation(d Definition) [32]byte {
+	p, enrolled := h.filters[d.Project+"/"+d.Network]
+	b, _ := json.Marshal(struct {
+		Policy                                                     networkPolicy
+		Enrolled, Filtered, DHCP, Jail, Namespaces, Limits, Fenced bool
+		Catalog                                                    string
+	}{p, enrolled, h.filters != nil, h.LocalDHCP, h.Jail, h.PrivateNS, h.CgroupRoot != "", h.RequireEpoch, h.catalogID})
+	return sha256.Sum256(b)
 }

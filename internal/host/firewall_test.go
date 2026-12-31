@@ -49,3 +49,34 @@ func TestLANPolicy(t *testing.T) {
 		t.Fatal(e, a)
 	}
 }
+
+func TestMigrationIsolation(t *testing.T) {
+	h := Host{}
+	d := Definition{Project: "p", Network: "private"}
+	public := h.isolation(d)
+	h.filters = map[string]networkPolicy{"p/private": {BytesPerSecond: 64}}
+	a := h.isolation(d)
+	if a == public {
+		t.Fatal("unprotected peer")
+	}
+	h.filters["p/other"] = networkPolicy{BytesPerSecond: 1}
+	if h.isolation(d) != a {
+		t.Fatal("unrelated projects affect compatibility")
+	}
+	h.filters["p/private"] = networkPolicy{BytesPerSecond: 128}
+	if h.isolation(d) == a {
+		t.Fatal("changed rate limit")
+	}
+	h.filters["p/private"] = networkPolicy{BytesPerSecond: 64}
+	h.CgroupRoot = "/sys/fs/cgroup/reef"
+	if h.isolation(d) == a {
+		t.Fatal("resource limits omitted")
+	}
+	if !slices.Contains(isolationBase(), "--clearenv") {
+		t.Fatal("environment leaked")
+	}
+	h.Jail = true
+	if h.provisionTool(d, "./staging", "", "genisoimage") == nil {
+		t.Fatal("relative staging path")
+	}
+}
