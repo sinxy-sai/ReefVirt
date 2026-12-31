@@ -108,3 +108,20 @@ func (h *Host) cancelReservation(id string) (any, int, error) {
 	}
 	return map[string]string{"cancelled": id}, 200, nil
 }
+func (h *Host) maintain(mode string) (any, int, error) {
+	switch mode {
+	case "drain":
+		if e := writeMetadata(h.Root, ".maintenance", true); e != nil {
+			return nil, 500, e
+		}
+		h.maintenance = true
+	case "activate":
+		if e := os.Remove(filepath.Join(h.Root, ".maintenance")); e != nil && !os.IsNotExist(e) {
+			return nil, 500, e
+		}
+		h.maintenance = false
+	default:
+		return nil, 400, errors.New("expected drain or activate")
+	}
+	return h.report(), 200, nil
+}

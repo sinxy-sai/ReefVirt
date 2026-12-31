@@ -43,7 +43,19 @@ func main() {
 	flag.StringVar(&c.BackupDir, "backups", "", "private absolute path for raw exports")
 	flag.StringVar(&c.CgroupRoot, "cgroup-root", "", "delegated cgroup v2 subtree")
 	flag.BoolVar(&c.PrivateNS, "private-ns", false, "isolate guest PID, IPC, UTS and mount namespaces")
+	runtime := flag.Bool("runtime", false, "own guests on the private runtime socket")
+	front := flag.Bool("gateway", false, "serve only a replaceable local management gateway")
 	flag.Parse()
+	syscall.Umask(0077)
+	if *front {
+		if *runtime || c.RemoteFile != "" {
+			log.Fatal("configure remote peers on the runtime")
+		}
+		if err := gateway(absolute(c.Root)); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if c.Firmware != "" && c.Vars != "" {
 		c.Firmware = absolute(c.Firmware)
 		c.Vars = absolute(c.Vars)
@@ -75,6 +87,9 @@ func main() {
 	}
 	defer h.Close()
 	sock := filepath.Join(c.Root, "reef.sock")
+	if *runtime {
+		sock = filepath.Join(c.Root, "runtime.sock")
+	}
 	if info, err := os.Lstat(sock); err == nil && info.Mode()&os.ModeSocket != 0 {
 		if err = os.Remove(sock); err != nil {
 			log.Fatal(err)

@@ -61,3 +61,16 @@ func TestCancellationOrder(t *testing.T) {
 	h = serve(t, c)
 	call(t, h, "POST", "domains", spec("vm-absent", "p", "test.bin"), 409)
 }
+func TestMaintenance(t *testing.T) {
+	c := config(t)
+	h := serve(t, c)
+	call(t, h, "POST", "maintenance/drain", "", 200)
+	h.Close()
+	h = serve(t, c)
+	call(t, h, "POST", "domains", spec("x", "p", "test.bin"), 409)
+	if !h.maintenance {
+		t.Fatal("reboot lost drain")
+	}
+	call(t, h, "POST", "maintenance/activate", "", 200)
+	call(t, h, "POST", "domains", spec("x", "p", "test.bin"), 201)
+}

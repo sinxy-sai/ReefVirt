@@ -64,6 +64,7 @@ type domain struct {
 }
 type Host struct {
 	faults        []string
+	maintenance   bool
 	unsafeVolumes bool
 	tunnels       sync.Map
 	remote        *Remote
@@ -120,6 +121,12 @@ func Open(cfg Config) (*Host, error) {
 		return nil, errors.New("state already in use")
 	}
 	h := &Host{Config: cfg, machines: map[string]*domain{}, lock: lock}
+	if _, e := os.Lstat(filepath.Join(h.Root, ".maintenance")); e == nil {
+		h.maintenance = true
+	} else if !os.IsNotExist(e) {
+		lock.Close()
+		return nil, e
+	}
 	if cfg.RemoteFile != "" {
 		h.remote, err = remoteConfig(cfg.RemoteFile, h.Root)
 		if err != nil {
@@ -176,7 +183,7 @@ func Open(cfg Config) (*Host, error) {
 	}
 	h.mu.Lock()
 	for _, d := range h.machines {
-		if d.Desired && !h.unsafeVolumes {
+		if !h.maintenance && d.Desired && !h.unsafeVolumes {
 			if err := h.start(d); err != nil {
 				h.retry(d, err)
 			}
@@ -222,19 +229,20 @@ func (h *Host) checkImage(d Definition) error {
 }
 
 type Report struct {
-	Faults    []string `json:"faults,omitempty"`
-	Pool      string   `json:"pool,omitempty"`
-	PoolID    string   `json:"poolId,omitempty"`
-	Fabric    string   `json:"fabric,omitempty"`
-	Volumes   []Volume `json:"volumes"`
-	Memory    int      `json:"memoryMiB"`
-	Slots     int      `json:"slots"`
-	Storage   int      `json:"storageMiB"`
-	UsedRAM   int      `json:"usedMiB"`
-	UsedSlots int      `json:"usedSlots"`
-	UsedDisk  int      `json:"usedDiskMiB"`
-	Images    []string `json:"images"`
-	Domains   []View   `json:"domains"`
+	Maintenance bool     `json:"maintenance,omitempty"`
+	Faults      []string `json:"faults,omitempty"`
+	Pool        string   `json:"pool,omitempty"`
+	PoolID      string   `json:"poolId,omitempty"`
+	Fabric      string   `json:"fabric,omitempty"`
+	Volumes     []Volume `json:"volumes"`
+	Memory      int      `json:"memoryMiB"`
+	Slots       int      `json:"slots"`
+	Storage     int      `json:"storageMiB"`
+	UsedRAM     int      `json:"usedMiB"`
+	UsedSlots   int      `json:"usedSlots"`
+	UsedDisk    int      `json:"usedDiskMiB"`
+	Images      []string `json:"images"`
+	Domains     []View   `json:"domains"`
 }
 
 func (h *Host) usage() Report {
@@ -256,6 +264,7 @@ func (h *Host) usage() Report {
 }
 func (h *Host) report() Report {
 	r := h.usage()
+	r.Maintenance = h.maintenance
 	r.Faults = h.faults
 	r.Pool = h.Pool
 	r.PoolID = h.PoolID
@@ -280,7 +289,7 @@ func (h *Host) report() Report {
 }
 
 func (h *Host) define(spec Definition) (*domain, error) {
-	if len(h.faults) > 0 {
+	if h.maintenance || len(h.faults) > 0 {
 		return nil, errors.New("repair quarantined resources before allocating")
 	}
 	if spec.CPUs == 0 {

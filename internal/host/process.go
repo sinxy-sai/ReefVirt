@@ -149,6 +149,9 @@ func (d *domain) view() View {
 }
 func (h *Host) start(d *domain) error { return h.boot(d, h.path(d.ID, ""), false) }
 func (h *Host) boot(d *domain, dir string, incoming bool) error {
+	if h.maintenance {
+		return errors.New("node in maintenance")
+	}
 	if d.proc != nil {
 		return errors.New("already active")
 	}
