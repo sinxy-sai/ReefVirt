@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -133,7 +134,15 @@ func (h *Host) migrate(d *domain, target string) error {
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		url = "https://" + h.remote.Peers[peer] + "/v1/incoming"
 	}
-	res, err := client.Post(url, "application/json", bytes.NewReader(payload))
+	post, err := http.NewRequest("POST", url, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	post.Header.Set("Content-Type", "application/json")
+	if h.RequireEpoch {
+		post.Header.Set(generationHeader, strconv.FormatUint(h.epoch, 10))
+	}
+	res, err := client.Do(post)
 	if err != nil {
 		return errors.New("destination unavailable")
 	}
@@ -218,6 +227,10 @@ func (h *Host) receive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer h.mu.Unlock()
+	if err := h.fence(r, false); err != nil {
+		send(message{Error: err.Error()})
+		return
+	}
 	if err := h.accept(r.Context(), req, send); err != nil {
 		send(message{Error: err.Error()})
 	}

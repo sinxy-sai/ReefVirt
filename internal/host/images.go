@@ -42,7 +42,12 @@ func (h *Host) importImage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"incomplete image or size outside accepted range"}`, 400)
 		return
 	}
-	if err = os.Link(f.Name(), filepath.Join(h.Images, name)); err != nil {
+	h.mu.Lock()
+	if err = h.fence(r, true); err == nil {
+		err = os.Link(f.Name(), filepath.Join(h.Images, name))
+	}
+	h.mu.Unlock()
+	if err != nil {
 		http.Error(w, `{"error":"cannot publish image, check name conflict or permissions"}`, 409)
 		return
 	}

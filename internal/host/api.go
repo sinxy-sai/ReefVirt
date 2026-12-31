@@ -20,7 +20,7 @@ func (h *Host) Handler() http.Handler {
 	for _, pattern := range []string{"POST /v1/volumes", "POST /v1/volumes/{id}/{action}", "DELETE /v1/volumes/{id}", "GET /v1/host", "POST /v1/domains", "GET /v1/domains/{id}", "DELETE /v1/domains/{id}", "GET /v1/domains/{id}/console", "POST /v1/domains/{id}/{action}"} {
 		m.HandleFunc(pattern, h.handle)
 	}
-	return m
+	return h.permit(m)
 }
 
 func (h *Host) handle(w http.ResponseWriter, r *http.Request) {
@@ -46,6 +46,11 @@ func (h *Host) route(r *http.Request, b []byte) (any, int, error) {
 	}
 	if h.closing {
 		return nil, 503, errors.New("host is stopping")
+	}
+	if r.Method != "GET" && r.Method != "HEAD" || r.URL.Path == "/v1/host" && r.Header.Get(generationHeader) != "" {
+		if e := h.fence(r, true); e != nil {
+			return nil, 409, e
+		}
 	}
 	if mode := r.PathValue("mode"); mode != "" {
 		return h.maintain(mode)
