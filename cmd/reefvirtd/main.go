@@ -40,6 +40,7 @@ func main() {
 	flag.StringVar(&c.RemoteFile, "remote", "", "private mTLS management JSON")
 	flag.StringVar(&c.Pool, "pool", "local", "local, nfs, cephfs or posix")
 	flag.StringVar(&c.PoolID, "pool-id", "", "expected .reef-pool identity")
+	flag.StringVar(&c.BackupDir, "backups", "", "private absolute path for raw exports")
 	flag.Parse()
 	if c.Firmware != "" && c.Vars != "" {
 		c.Firmware = absolute(c.Firmware)

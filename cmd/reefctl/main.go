@@ -51,7 +51,7 @@ COMMAND: shutdown display guest-ping guest-os guest-network eject show start pau
 		method = "POST"
 		path += "/console"
 		body, _ = json.Marshal(map[string]string{"text": flag.Arg(2) + "\r"})
-	case "shutdown", "guest-ping", "guest-network", "guest-os", "display", "eject", "start", "pause", "resume", "restart", "stop", "snapshot", "restore", "discard-snapshot":
+	case "shutdown", "guest-ping", "guest-network", "guest-os", "display", "eject", "start", "pause", "resume", "restart", "stop", "backup", "snapshot", "restore", "discard-snapshot":
 		method = "POST"
 		path += "/" + op
 	default:
