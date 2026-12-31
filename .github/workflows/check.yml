@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: sinxy-sai/MinnowVM
-          ref: 643f461c78288b7ce56eea939bc32853c4e79fc1
+          ref: bcd868808a5323a309b56825fc52a8c328d38dd1
           path: MinnowVM
           persist-credentials: false
       - uses: actions/setup-go@v5

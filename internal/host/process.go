@@ -34,6 +34,7 @@ func (c *console) Write(p []byte) (int, error) {
 func (c *console) String() string { c.mu.Lock(); defer c.mu.Unlock(); return string(c.data) }
 
 type port struct {
+	guard   *portGuard
 	conn    net.Conn
 	segment string
 	rx, tx  atomic.Uint64
@@ -45,7 +46,7 @@ type bridge struct {
 	ports  map[*port]bool
 }
 
-func (b *bridge) attach(segment string, stream bool) (*port, *os.File, error) {
+func (b *bridge) attach(segment string, stream bool, guards ...*portGuard) (*port, *os.File, error) {
 	kind := syscall.SOCK_DGRAM
 	if stream {
 		kind = syscall.SOCK_STREAM
@@ -66,6 +67,9 @@ func (b *bridge) attach(segment string, stream bool) (*port, *os.File, error) {
 		conn = &framedConn{Conn: conn}
 	}
 	p := &port{conn: conn, segment: segment}
+	if len(guards) > 0 {
+		p.guard = guards[0]
+	}
 	b.mu.Lock()
 	if b.ports == nil {
 		b.ports = map[*port]bool{}
@@ -81,6 +85,9 @@ func (b *bridge) forward(p *port) {
 		n, err := p.conn.Read(buf)
 		if err != nil {
 			return
+		}
+		if !p.guard.allow(buf[:n], true) {
+			continue
 		}
 		p.tx.Add(uint64(n))
 		b.deliver(p, p.segment, buf[:n])
@@ -102,6 +109,9 @@ func (b *bridge) deliver(p *port, segment string, frame []byte) {
 	}
 	b.mu.Unlock()
 	for _, q := range peers {
+		if !q.guard.allow(frame, false) {
+			continue
+		}
 		q.conn.SetWriteDeadline(time.Now().Add(time.Millisecond))
 		if sent, err := q.conn.Write(frame); err == nil {
 			q.rx.Add(uint64(sent))
@@ -181,7 +191,12 @@ func (h *Host) boot(d *domain, dir string, incoming bool) error {
 			control.Close()
 		}
 	}()
-	port, fd, err := h.lan.attach(d.Project+"/"+d.Network, d.x86())
+	guard, err := h.guard(d.Definition)
+	if err != nil {
+		child.Close()
+		return err
+	}
+	port, fd, err := h.lan.attach(d.Project+"/"+d.Network, d.x86(), guard)
 	if err != nil {
 		child.Close()
 		return err
@@ -211,7 +226,12 @@ func (h *Host) boot(d *domain, dir string, incoming bool) error {
 	if strings.HasSuffix(d.Image, ".linux") {
 		args = append(args, "--bootargs", "console=ttyS0 rdinit=/bin/sh")
 	}
-	cmd := exec.Command(h.Binary, args...)
+	cmd, err := h.prepareCommand(d, dir, args, incoming)
+	if err != nil {
+		child.Close()
+		h.lan.detach(port)
+		return err
+	}
 	cmd.ExtraFiles = []*os.File{fd, child}
 	cmd.Env = []string{"LANG=C"}
 	cmd.Dir = dir

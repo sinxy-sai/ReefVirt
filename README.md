@@ -203,3 +203,13 @@ bin/reef-archive restore /backup/node1-v1 /restore/node1
 多控制器集群建议启用 -require-epoch，搭配 ShoalStack 的 -etcd 和 -fence。每台代理在同一生命周期锁内持久化接受过的最高 etcd 修订号，低于该值的写请求被拒绝。目标端只接受与已登记任期一致的迁入。使用独立 etcd 集群时不要复用原有状态目录，恢复 etcd 前应确保修订号向前推进。此机制只约束已获知新任期的节点，失联节点须在存储或电源层可靠隔离后再接管。
 
 remote 中 peers 对应的证书仅可访问迁移和心跳接口。可将 clients 中的其他只读身份加入 observers，仅允许读取节点清单及心跳。控制器应使用独立证书。运维工具 reefctl 可通过 -epoch 指定当前任期。
+
+### IPv4 端口规则与受限运行模式
+
+可选 -lan-policy /private/lan.json 加载按项目与网络配置的无状态规则。启用后只接受列出的 x86 网络，需由控制器提供私有 fixedIP。检查发出帧的 MAC、IPv4 来源与 ARP 声明，对进入网卡的 IPv4 检查目标地址。默认拒绝未匹配的流量、IPv4 分片和 IPv6。ARP 与 DHCP 有独立规则。每方向使用一秒固定窗口限速，0 表示不限。规则中的端口为目的端口，0 表示任意。需要按业务显式放行回程。不同宿主应部署相同配置。以下示例仅放行项目内 ping。
+
+```json
+{"default/lan":{"bytesPerSecond":10485760,"rules":[{"direction":"in","protocol":"icmp","peer":"10.0.0.0/24"},{"direction":"out","protocol":"icmp","peer":"10.0.0.0/24"}]}}
+```
+
+-jail 是另一个可选的受限配置。依赖 bwrap、用户命名空间、已委派 cgroup v2、上面的端口规则和支持 --sandbox 的 MinnowVM。为每台客机创建独立命名空间，挂入只读系统工具、指定镜像和该客机专用磁盘，运行 QEMU seccomp。状态与私有资料必须放在 /usr、/lib、/lib64 以外。仅用于已验证的受信任主机，先行验收设备可见性、特权边界与资源上限。此模式禁用宿主端口转发、图形与客机代理套接字、热挂载、在线备份和热迁移。普通模式的浮动 IP 需要独立过滤。尚未在受委派的生产宿主验收。

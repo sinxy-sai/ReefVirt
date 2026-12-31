@@ -185,6 +185,9 @@ func (h *Host) volumeRoute(r *http.Request, b []byte) (any, int, error) {
 	default:
 		return nil, 400, errors.New("invalid volume action")
 	}
+	if h.Jail && hot {
+		return nil, 409, errors.New("jail requires cold volume attachment")
+	}
 	if hot {
 		if e := h.changeDisk(d.proc.qmp, id, v.Attached != ""); e != nil {
 			return nil, 409, e

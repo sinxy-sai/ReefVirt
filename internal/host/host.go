@@ -17,6 +17,8 @@ import (
 )
 
 type Config struct {
+	PolicyFile                        string
+	Jail                              bool
 	RequireEpoch                      bool
 	CgroupRoot                        string
 	PrivateNS                         bool
@@ -30,6 +32,7 @@ type Config struct {
 	Memory, Slots, Storage            int
 }
 type Definition struct {
+	FixedIP string `json:"fixedIP,omitempty"`
 	UEFI    bool   `json:"uefi,omitempty"`
 	Seed    *Seed  `json:"seed,omitempty"`
 	CPUs    int    `json:"cpus,omitempty"`
@@ -64,6 +67,7 @@ type domain struct {
 	log      console
 }
 type Host struct {
+	filters       map[string]networkPolicy
 	epoch         uint64
 	faults        []string
 	maintenance   bool
@@ -96,6 +100,9 @@ func validate(d Definition) error {
 	return nil
 }
 func Open(cfg Config) (*Host, error) {
+	if cfg.Jail && (cfg.GuestServices || cfg.PolicyFile == "" || cfg.CgroupRoot == "" || cfg.QEMU == "") {
+		return nil, errors.New("jail requires cgroup root, LAN policy, QEMU and no guest services")
+	}
 	if e := checkDelegation(cfg.CgroupRoot); e != nil {
 		return nil, e
 	}
@@ -128,6 +135,10 @@ func Open(cfg Config) (*Host, error) {
 	} else if !os.IsNotExist(e) {
 		lock.Close()
 		return nil, e
+	}
+	if err = h.loadPolicy(); err != nil {
+		lock.Close()
+		return nil, err
 	}
 	if err = h.loadEpoch(); err != nil {
 		lock.Close()
@@ -235,6 +246,7 @@ func (h *Host) checkImage(d Definition) error {
 }
 
 type Report struct {
+	PortFilter  bool     `json:"portFilter,omitempty"`
 	Maintenance bool     `json:"maintenance,omitempty"`
 	Faults      []string `json:"faults,omitempty"`
 	Pool        string   `json:"pool,omitempty"`
@@ -270,6 +282,7 @@ func (h *Host) usage() Report {
 }
 func (h *Host) report() Report {
 	r := h.usage()
+	r.PortFilter = h.filters != nil
 	r.Maintenance = h.maintenance
 	r.Faults = h.faults
 	r.Pool = h.Pool
@@ -314,6 +327,9 @@ func (h *Host) define(spec Definition) (*domain, error) {
 		if spec.Project == d.Project && strings.EqualFold(spec.Name, d.Name) {
 			return nil, errors.New("name already in use")
 		}
+	}
+	if _, err := h.guard(spec); err != nil {
+		return nil, err
 	}
 	if err := h.checkImage(spec); err != nil {
 		return nil, err

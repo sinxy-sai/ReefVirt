@@ -77,6 +77,9 @@ func (m *monitor) forward(i *Ingress, add bool) error {
 }
 
 func (h *Host) updateIngress(d *domain, next *Ingress) error {
+	if h.Jail && next != nil {
+		return errors.New("jail forbids host forwarding")
+	}
 	if !d.x86() || next != nil && !next.valid() || (d.Ingress == nil) == (next == nil) {
 		return errors.New("require x86 and exactly one association change")
 	}

@@ -67,6 +67,9 @@ func (h *Host) mountDisks(m *monitor, id string) error {
 // Export a point-in-time, crash-consistent copy of the system disk. The guest
 // continues running; publish only after the QMP job has concluded successfully.
 func (h *Host) onlineCopy(d *domain, export bool) error {
+	if h.Jail {
+		return errors.New("use cold backup in jail mode")
+	}
 	if d.proc == nil || d.proc.qmp == nil || d.State != "running" {
 		return errors.New("require running x86")
 	}

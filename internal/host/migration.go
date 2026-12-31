@@ -96,6 +96,9 @@ func expect(dec *json.Decoder, stage string) error {
 	return nil
 }
 func (h *Host) migrate(d *domain, target string) error {
+	if h.Jail {
+		return errors.New("use cold migration in jail mode")
+	}
 	if len(h.faults) > 0 || d.State != "running" || d.proc == nil || d.proc.qmp == nil || h.attached(d.ID) != "" {
 		return errors.New("migration requires running x86 without a local volume")
 	}
