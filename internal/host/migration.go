@@ -43,7 +43,10 @@ func digest(path string) (string, error) {
 	_, err = io.Copy(sum, f)
 	return fmt.Sprintf("%x", sum.Sum(nil)), err
 }
-func (h *Host) fingerprints(d *domain) (string, string, error) {
+func (h *Host) fingerprints(d *domain, dir string) (string, string, error) {
+	if !needsSource(d.Definition, dir) {
+		return "private", "disk", nil
+	}
 	kernel, err := digest(filepath.Join(h.Images, d.Image))
 	if err != nil {
 		return "", "", err
@@ -92,7 +95,7 @@ func expect(dec *json.Decoder, stage string) error {
 	return nil
 }
 func (h *Host) migrate(d *domain, target string) error {
-	if d.State != "running" || d.proc == nil || d.proc.qmp == nil || h.attached(d.ID) != "" {
+	if len(h.faults) > 0 || d.State != "running" || d.proc == nil || d.proc.qmp == nil || h.attached(d.ID) != "" {
 		return errors.New("migration requires running x86 without a local volume")
 	}
 	peer, remote := strings.CutPrefix(target, "peer:")
@@ -113,7 +116,7 @@ func (h *Host) migrate(d *domain, target string) error {
 	}
 	marker.Close()
 	defer os.Remove(marker.Name())
-	kernel, initrd, err := h.fingerprints(d)
+	kernel, initrd, err := h.fingerprints(d, dir)
 	if err != nil {
 		return err
 	}
@@ -220,7 +223,7 @@ func (h *Host) receive(w http.ResponseWriter, r *http.Request) {
 	}
 }
 func (h *Host) accept(ctx context.Context, req transfer, send func(message) error) error {
-	if h.checkPool() != nil || req.PoolID != h.PoolID {
+	if len(h.faults) > 0 || h.checkPool() != nil || req.PoolID != h.PoolID {
 		return errors.New("incompatible storage pool")
 	}
 	from := filepath.Join(filepath.Dir(h.Root), req.From)
@@ -250,10 +253,10 @@ func (h *Host) accept(ctx context.Context, req transfer, send func(message) erro
 		}
 	}
 	d := &domain{View: v}
-	if err = h.checkImage(v.Definition); err != nil {
+	if err = h.bootMedia(v.Definition, src); err != nil {
 		return err
 	}
-	kernel, initrd, err := h.fingerprints(d)
+	kernel, initrd, err := h.fingerprints(d, src)
 	if err != nil || kernel != req.Kernel || initrd != req.Initrd {
 		return errors.New("image content differs")
 	}

@@ -53,12 +53,18 @@ func (h *Host) loadVolumes() error {
 		var v Volume
 		data, err := os.ReadFile(h.volumePath(e.Name(), "volume.json"))
 		if err != nil || json.Unmarshal(data, &v) != nil || !v.valid() || v.ID != e.Name() || !h.validVolume(v) {
-			return errors.New("invalid volume: " + e.Name())
+			h.quarantine("volume", e.Name())
+			h.unsafeVolumes = true
+			continue
 		}
 		if v.Attached != "" {
 			d := h.machines[v.Attached]
 			if d == nil || d.Project != v.Project || !h.hasSlot(d) {
-				return errors.New("inconsistent attachment: " + v.ID)
+				h.quarantine("attachment", v.ID)
+				if d != nil {
+					h.unsafeVolumes = true
+				}
+				continue
 			}
 		}
 		h.volumes[v.ID] = v
@@ -88,6 +94,9 @@ func writeMetadata(dir, file string, v any) error {
 	return os.Rename(f.Name(), filepath.Join(dir, file))
 }
 func (h *Host) createVolume(v Volume) error {
+	if len(h.faults) > 0 {
+		return errors.New("repair quarantined resources first")
+	}
 	if !v.valid() || v.Attached != "" || h.usage().UsedDisk+v.Disk > h.diskBudget() {
 		return errors.New("invalid volume or insufficient space")
 	}
@@ -120,6 +129,9 @@ func (h *Host) createVolume(v Volume) error {
 	return nil
 }
 func (h *Host) volumeRoute(r *http.Request, b []byte) (any, int, error) {
+	if h.unsafeVolumes {
+		return nil, 409, errors.New("repair volume metadata first")
+	}
 	id := r.PathValue("id")
 	if id == "" {
 		var v Volume
