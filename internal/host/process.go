@@ -188,7 +188,8 @@ func (h *Host) boot(d *domain, dir string, incoming bool) error {
 		// follows the atomic ownership rename across nodes.
 		disk = "/proc/self/cwd/disk.raw"
 	}
-	args := []string{"--managed", "--kernel", filepath.Join(h.Images, d.Image), "--memory", fmt.Sprint(d.Memory), "--disk", disk, "--net-fd", "3", "--control-fd", "4"}
+	args := []string{"--managed", "--memory", fmt.Sprint(d.Memory), "--disk", disk, "--net-fd", "3", "--control-fd", "4"}
+	args = append(args, h.bootArgs(d, dir)...)
 	if vol != "" {
 		args = append(args, "--data-disk", h.volumePath(vol, "disk.raw"))
 	}
@@ -197,7 +198,7 @@ func (h *Host) boot(d *domain, dir string, incoming bool) error {
 	}
 	if d.x86() {
 		mac := sha256.Sum256([]byte(d.Project + "/" + d.ID))
-		args = append(args, "--arch", "x86_64", "--qemu", h.QEMU, "--initrd", filepath.Join(h.Images, d.initrd()), "--cpus", fmt.Sprint(d.CPUs), "--accel", h.Accel, "--mac", fmt.Sprintf("52:54:00:%02x:%02x:%02x", mac[0], mac[1], mac[2]))
+		args = append(args, "--arch", "x86_64", "--qemu", h.QEMU, "--cpus", fmt.Sprint(d.CPUs), "--accel", h.Accel, "--mac", fmt.Sprintf("52:54:00:%02x:%02x:%02x", mac[0], mac[1], mac[2]))
 	}
 	if strings.HasSuffix(d.Image, ".linux") {
 		args = append(args, "--bootargs", "console=ttyS0 rdinit=/bin/sh")
@@ -314,6 +315,11 @@ func (h *Host) action(d *domain, action string) error {
 			}
 		}
 		return nil
+	case "eject":
+		if d.proc != nil || !strings.HasSuffix(d.Image, ".iso") {
+			return errors.New("require stopped installer")
+		}
+		return os.WriteFile(h.path(d.ID, "ejected"), nil, 0600)
 	case "stop":
 		if d.Desired {
 			if err := h.policy(d, true, false); err != nil {

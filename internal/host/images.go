@@ -28,14 +28,18 @@ func (h *Host) importImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer os.Remove(f.Name())
+	limit := int64(64 << 20)
+	if (Definition{Image: name}).media() {
+		limit = 64 << 30
+	}
 	sum := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, sum), http.MaxBytesReader(w, r.Body, 64<<20))
+	n, err := io.Copy(io.MultiWriter(f, sum), http.MaxBytesReader(w, r.Body, limit))
 	if err == nil {
 		err = f.Sync()
 	}
 	closeErr := f.Close()
 	if err != nil || closeErr != nil || n < 4 {
-		http.Error(w, `{"error":"incomplete image or size outside 4 B to 64 MiB"}`, 400)
+		http.Error(w, `{"error":"incomplete image or size outside accepted range"}`, 400)
 		return
 	}
 	if err = os.Link(f.Name(), filepath.Join(h.Images, name)); err != nil {
