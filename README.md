@@ -147,3 +147,13 @@ curl --unix-socket /srv/reef/node-a/reef.sock -d '{"target":"/srv/reef/node-b/re
 `reefctl shutdown ID` 发送 ACPI 电源键，HTTP 202 表示已请求，请轮询状态。客机必须响应电源事件，超时不会自动强制关闭。原 stop、restart 仍会强制结束进程。
 
 在新版 MinnowVM 上按需启用 `reefvirtd -guest-services`。新启动的 x86 实例可用 `reefctl display ID` 查询私有 VNC Unix 套接字，用支持 Unix 的 VNC 客户端连接，严禁公开转发。客机安装并启动 qemu-guest-agent 后可用 guest-ping、guest-os、guest-network。使用 POST /v1/domains/{id}/{操作名} 访问同一组命令。迁移两端使用相同的设备设置。
+
+## 注册远程计算节点
+
+保留本机 Unix 管理接口。为节点单独签发含节点 DNS SAN、serverAuth 和 clientAuth 的证书。管理面使用独立 CA，勿与二层 mesh 共用。启动参数 `-state /srv/reef/node1 -remote /etc/reef/remote.json`。
+
+```json
+{"name":"node1","listen":"10.0.0.1:9443","ca":"/etc/reef/ca.pem","cert":"/etc/reef/node.pem","key":"/etc/reef/node.key","clients":["controller","node2"],"peers":{"node2":"10.0.0.2:9443"}}
+```
+
+控制器按节点名验证服务器，节点仅允许已登记 DNS SAN 的管理客户端。所有获准客户端都有完整的主机管理权限，限可信管理网。节点名必须与状态目录末级相同。GET /v1/heartbeat 返回节点身份、协议版本及服务端时间，供控制器注册校验与存活探测。

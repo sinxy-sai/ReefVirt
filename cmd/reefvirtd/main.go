@@ -37,6 +37,7 @@ func main() {
 	flag.StringVar(&c.Firmware, "uefi-code", "", "OVMF code")
 	flag.StringVar(&c.Vars, "uefi-vars", "", "OVMF variables template")
 	flag.BoolVar(&c.GuestServices, "guest-services", false, "private VNC and QEMU guest agent sockets")
+	flag.StringVar(&c.RemoteFile, "remote", "", "private mTLS management JSON")
 	flag.Parse()
 	if c.Firmware != "" && c.Vars != "" {
 		c.Firmware = absolute(c.Firmware)
@@ -82,6 +83,11 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	go func() { <-ctx.Done(); s.Close() }()
+	if c.RemoteFile != "" {
+		if err := h.ServeRemote(&s); err != nil {
+			log.Fatal(err)
+		}
+	}
 	log.Println("ReefVirt listening on", sock)
 	if err = s.Serve(ln); err != http.ErrServerClosed {
 		log.Print(err)
