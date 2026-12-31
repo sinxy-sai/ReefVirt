@@ -143,8 +143,7 @@ func (d *domain) view() View {
 	if d.proc != nil {
 		v.Rx = d.proc.port.rx.Load()
 		v.Tx = d.proc.port.tx.Load()
-		b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/schedstat", v.PID))
-		fmt.Sscan(string(b), &v.CPU)
+		v.CPU = processCPU(v.PID)
 	}
 	return v
 }
@@ -153,7 +152,10 @@ func (h *Host) boot(d *domain, dir string, incoming bool) error {
 	if d.proc != nil {
 		return errors.New("already active")
 	}
-	if err := h.checkImage(d.Definition); err != nil {
+	if h.unsafeVolumes {
+		return errors.New("repair volume metadata before boot")
+	}
+	if err := h.bootMedia(d.Definition, dir); err != nil {
 		return err
 	}
 	if err := checkDiskAt(d, dir); err != nil {

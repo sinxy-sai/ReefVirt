@@ -6,7 +6,6 @@ package host
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -64,8 +63,10 @@ type domain struct {
 	log      console
 }
 type Host struct {
-	tunnels sync.Map
-	remote  *Remote
+	faults        []string
+	unsafeVolumes bool
+	tunnels       sync.Map
+	remote        *Remote
 	Config
 	mu       sync.Mutex
 	volumes  map[string]Volume
@@ -138,15 +139,15 @@ func Open(cfg Config) (*Host, error) {
 		var v View
 		data, err := os.ReadFile(h.path(e.Name(), "domain.json"))
 		if err != nil || json.Unmarshal(data, &v) != nil || validate(v.Definition) != nil || v.ID != e.Name() {
-			lock.Close()
-			return nil, fmt.Errorf("bad domain on disk: %s", e.Name())
+			h.quarantine("domain", e.Name())
+			continue
 		}
 		if v.CPUs == 0 {
 			v.CPUs = 1
 		}
 		if v.Ingress != nil && (!v.x86() || !v.Ingress.valid()) {
-			lock.Close()
-			return nil, errors.New("invalid saved ingress")
+			h.quarantine("ingress", e.Name())
+			continue
 		}
 		v = View{Ingress: v.Ingress, Definition: v.Definition, Created: v.Created, State: "stopped", AutoRecover: v.AutoRecover, Desired: v.AutoRecover && v.Desired}
 		_, err = os.Stat(h.path(v.ID, "checkpoint.raw"))
@@ -175,7 +176,7 @@ func Open(cfg Config) (*Host, error) {
 	}
 	h.mu.Lock()
 	for _, d := range h.machines {
-		if d.Desired {
+		if d.Desired && !h.unsafeVolumes {
 			if err := h.start(d); err != nil {
 				h.retry(d, err)
 			}
@@ -221,6 +222,7 @@ func (h *Host) checkImage(d Definition) error {
 }
 
 type Report struct {
+	Faults    []string `json:"faults,omitempty"`
 	Pool      string   `json:"pool,omitempty"`
 	PoolID    string   `json:"poolId,omitempty"`
 	Fabric    string   `json:"fabric,omitempty"`
@@ -254,6 +256,7 @@ func (h *Host) usage() Report {
 }
 func (h *Host) report() Report {
 	r := h.usage()
+	r.Faults = h.faults
 	r.Pool = h.Pool
 	r.PoolID = h.PoolID
 	r.Storage = h.diskBudget()
@@ -277,11 +280,17 @@ func (h *Host) report() Report {
 }
 
 func (h *Host) define(spec Definition) (*domain, error) {
+	if len(h.faults) > 0 {
+		return nil, errors.New("repair quarantined resources before allocating")
+	}
 	if spec.CPUs == 0 {
 		spec.CPUs = 1
 	}
 	if err := validate(spec); err != nil {
 		return nil, err
+	}
+	if _, err := os.Lstat(filepath.Join(h.Root, ".cancelled", spec.ID)); !os.IsNotExist(err) {
+		return nil, errors.New("cancelled or unreadable reservation")
 	}
 	if h.machines[spec.ID] != nil {
 		return nil, errors.New("ID already defined")
@@ -322,6 +331,9 @@ func (h *Host) define(spec Definition) (*domain, error) {
 }
 
 func (h *Host) remove(d *domain) error {
+	if h.unsafeVolumes {
+		return errors.New("repair volume metadata first")
+	}
 	if d.Ingress != nil {
 		return errors.New("release floating address before deletion")
 	}

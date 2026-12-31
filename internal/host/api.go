@@ -11,6 +11,7 @@ import (
 
 func (h *Host) Handler() http.Handler {
 	m := http.NewServeMux()
+	m.HandleFunc("POST /v1/reservations/{reservation}/cancel", h.handle)
 	m.HandleFunc("POST /v1/memory/{marker}", h.memory)
 	m.HandleFunc("GET /v1/heartbeat", h.heartbeat)
 	m.HandleFunc("PUT /v1/images/{name}", h.importImage)
@@ -44,6 +45,9 @@ func (h *Host) route(r *http.Request, b []byte) (any, int, error) {
 	}
 	if h.closing {
 		return nil, 503, errors.New("host is stopping")
+	}
+	if id := r.PathValue("reservation"); id != "" {
+		return h.cancelReservation(id)
 	}
 	if strings.HasPrefix(r.URL.Path, "/v1/volumes") {
 		return h.volumeRoute(r, b)
