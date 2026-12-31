@@ -17,6 +17,9 @@ import (
 )
 
 type Config struct {
+	RequireCapacity                       bool
+	capacityHash                          [32]byte
+	allocation                            allocation
 	CPUModel, Machine, PinCPUs, HugePages string
 	Nodes, IOPS                           int
 	MigrationTimeout                      time.Duration
@@ -115,6 +118,14 @@ func Open(cfg Config) (*Host, error) {
 	if e := checkDelegation(cfg.CgroupRoot); e != nil {
 		return nil, e
 	}
+	if cfg.RequireCapacity && cfg.PoolID == "" {
+		return nil, errors.New("pool capacity requires shared storage")
+	}
+	var poolErr error
+	cfg.allocation, cfg.capacityHash, poolErr = cfg.capacity()
+	if poolErr != nil {
+		return nil, poolErr
+	}
 	if err := cfg.checkPool(); err != nil {
 		return nil, err
 	}
@@ -194,6 +205,10 @@ func Open(cfg Config) (*Host, error) {
 		lock.Close()
 		return nil, err
 	}
+	if cfg.allocation.Limit > 0 && h.usage().UsedDisk > h.Storage {
+		lock.Close()
+		return nil, errors.New("existing disks exceed assigned pool budget")
+	}
 	if cfg.Mesh != "" {
 		if cfg.Fabric != "" {
 			lock.Close()
@@ -258,27 +273,30 @@ func (h *Host) checkImage(d Definition) error {
 }
 
 type Report struct {
-	Zone        string   `json:"zone,omitempty"`
-	KVM         bool     `json:"kvm,omitempty"`
-	CPU         int      `json:"vcpus,omitempty"`
-	UsedCPU     int      `json:"usedVcpus,omitempty"`
-	LocalDHCP   bool     `json:"localDHCP,omitempty"`
-	DigestCheck bool     `json:"digestCheck"`
-	PortFilter  bool     `json:"portFilter,omitempty"`
-	Maintenance bool     `json:"maintenance,omitempty"`
-	Faults      []string `json:"faults,omitempty"`
-	Pool        string   `json:"pool,omitempty"`
-	PoolID      string   `json:"poolId,omitempty"`
-	Fabric      string   `json:"fabric,omitempty"`
-	Volumes     []Volume `json:"volumes"`
-	Memory      int      `json:"memoryMiB"`
-	Slots       int      `json:"slots"`
-	Storage     int      `json:"storageMiB"`
-	UsedRAM     int      `json:"usedMiB"`
-	UsedSlots   int      `json:"usedSlots"`
-	UsedDisk    int      `json:"usedDiskMiB"`
-	Images      []string `json:"images"`
-	Domains     []View   `json:"domains"`
+	PoolLimit    int64    `json:"poolLimitMiB,omitempty"`
+	PoolReserved int64    `json:"poolReserveMiB,omitempty"`
+	PoolAssigned int64    `json:"poolAssignedMiB,omitempty"`
+	Zone         string   `json:"zone,omitempty"`
+	KVM          bool     `json:"kvm,omitempty"`
+	CPU          int      `json:"vcpus,omitempty"`
+	UsedCPU      int      `json:"usedVcpus,omitempty"`
+	LocalDHCP    bool     `json:"localDHCP,omitempty"`
+	DigestCheck  bool     `json:"digestCheck"`
+	PortFilter   bool     `json:"portFilter,omitempty"`
+	Maintenance  bool     `json:"maintenance,omitempty"`
+	Faults       []string `json:"faults,omitempty"`
+	Pool         string   `json:"pool,omitempty"`
+	PoolID       string   `json:"poolId,omitempty"`
+	Fabric       string   `json:"fabric,omitempty"`
+	Volumes      []Volume `json:"volumes"`
+	Memory       int      `json:"memoryMiB"`
+	Slots        int      `json:"slots"`
+	Storage      int      `json:"storageMiB"`
+	UsedRAM      int      `json:"usedMiB"`
+	UsedSlots    int      `json:"usedSlots"`
+	UsedDisk     int      `json:"usedDiskMiB"`
+	Images       []string `json:"images"`
+	Domains      []View   `json:"domains"`
 }
 
 func (h *Host) usage() Report {
@@ -309,6 +327,11 @@ func (h *Host) report() Report {
 	r.PortFilter = h.filters != nil
 	r.Maintenance = h.maintenance
 	r.Faults = h.faults
+	r.PoolLimit = h.allocation.Limit
+	r.PoolReserved = h.allocation.Reserve
+	for _, limit := range h.allocation.Nodes {
+		r.PoolAssigned += limit
+	}
 	r.Pool = h.Pool
 	r.PoolID = h.PoolID
 	r.Storage = h.diskBudget()

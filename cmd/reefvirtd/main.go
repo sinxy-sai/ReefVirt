@@ -24,6 +24,7 @@ func absolute(s string) string {
 }
 func main() {
 	var c host.Config
+	flag.BoolVar(&c.RequireCapacity, "require-capacity", false, "require shared pool capacity manifest")
 	flag.StringVar(&c.CPUModel, "cpu-model", "qemu64", "guest CPU model")
 	flag.StringVar(&c.Machine, "machine", "pc", "PC machine version")
 	flag.StringVar(&c.PinCPUs, "pin-cpus", "", "physical CPUs available to each x86 process")

@@ -55,7 +55,7 @@ func (h *Host) loadVolumes() error {
 		}
 		var v Volume
 		data, err := os.ReadFile(h.volumePath(e.Name(), "volume.json"))
-		if err != nil || json.Unmarshal(data, &v) != nil || !v.valid() || v.ID != e.Name() || !h.replayGrowth(&v) || !h.validVolume(v) {
+		if err != nil || json.Unmarshal(data, &v) != nil || !v.valid() || v.ID != e.Name() || !h.replayGrowth(&v) || !h.validVolume(v) || !h.reconcileDisk(v) {
 			h.quarantine("volume", e.Name())
 			h.unsafeVolumes = true
 			continue
@@ -227,16 +227,12 @@ func (h *Host) volumeRoute(r *http.Request, b []byte) (any, int, error) {
 		return nil, 409, errors.New("jail requires cold volume attachment")
 	}
 	if hot {
-		if e := h.changeDisk(d.proc.qmp, id, v.Attached != ""); e != nil {
+		if e := h.changeAttachment(d, v); e != nil {
 			return nil, 409, e
 		}
+		return v, 200, nil
 	}
 	if err := writeMetadata(h.volumePath(id, ""), "volume.json", v); err != nil {
-		if hot && v.Attached != "" {
-			if e := h.changeDisk(d.proc.qmp, id, false); e != nil {
-				h.stop(d)
-			}
-		}
 		return nil, 500, err
 	}
 	h.volumes[id] = v

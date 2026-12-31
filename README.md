@@ -231,3 +231,15 @@ remote 中 peers 对应的证书仅可访问迁移和心跳接口。可将 clien
 使用同一版本的 ReefVirt 和 MinnowVM，按节点设置 -machine、-cpu-model、-numa-nodes、-pin-cpus、-disk-iops 和 -hugepages。NUMA 节点必须平分每台客机的内存和 vCPU。绑核集合供整个进程使用。巨页与 jail 不能组合。CPU 为 host 时只允许 KVM 并禁止热迁移。
 
 迁移握手在传输内存前核对 QMP 返回的 QEMU 版本、机型、CPU 模型、NUMA 配置、固件摘要、磁盘限速与客机服务设置。混用旧版代理会拒绝迁移。两端可配置 -migration-timeout 2m，允许 20s 至 4m，默认 23s。网络、存储、物理 CPU 特性和 QEMU 构建选项仍需在部署时验证。
+
+### 共享池预留与卷设备恢复
+
+在 .reef-pool 旁统一放置 .reef-capacity.json，并在所有代理开启 -require-capacity。例如一个 100 GiB 的共享池可给两台节点各分配 45 GiB，预留 10 GiB。
+
+```json
+{"pool":"cluster","limitMiB":102400,"reserveMiB":10240,"nodes":{"node1":46080,"node2":46080}}
+```
+
+节点名为状态目录末级名称，-storage 不得高于对应预算。各分区之和加预留不得超过限制，限制不能超过挂载文件系统的总容量。代理拒绝清单变更后的常规管理操作。调整时先暂停所有分配并协调重启。该预算仅覆盖托管磁盘、卷与快照。外部备份、镜像和其他进程的写入需另设配额并监视实际剩余空间。
+
+热挂载和卸载会先写 attachment.json。设备变更或元数据落盘无法确认时冻结卷变更与启动，待冷重启后按 volume.json 的提交结果重新构建设备。若日志与登记状态冲突，先人工核对磁盘归属。重启运行时前请先安排停机或迁出。

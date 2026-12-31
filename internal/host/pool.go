@@ -32,7 +32,7 @@ func (c Config) checkPool() error {
 	if err != nil || string(data) != c.PoolID+"\n" {
 		return errors.New("pool identity mismatch")
 	}
-	return nil
+	return c.guardAllocations()
 }
 func validFS(driver string, magic int64) bool {
 	switch driver {
@@ -54,5 +54,5 @@ func (h *Host) diskBudget() int {
 		return 0
 	}
 	free := int(info.Bavail * uint64(info.Bsize) >> 20)
-	return min(h.Storage, h.usage().UsedDisk+free)
+	return min(h.Storage, h.usage().UsedDisk+max(0, free-int(h.allocation.Reserve)))
 }
