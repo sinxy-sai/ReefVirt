@@ -60,7 +60,8 @@ type domain struct {
 	log      console
 }
 type Host struct {
-	remote *Remote
+	tunnels sync.Map
+	remote  *Remote
 	Config
 	mu       sync.Mutex
 	volumes  map[string]Volume

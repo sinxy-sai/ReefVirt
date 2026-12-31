@@ -11,6 +11,7 @@ import (
 
 func (h *Host) Handler() http.Handler {
 	m := http.NewServeMux()
+	m.HandleFunc("POST /v1/memory/{marker}", h.memory)
 	m.HandleFunc("GET /v1/heartbeat", h.heartbeat)
 	m.HandleFunc("PUT /v1/images/{name}", h.importImage)
 	m.HandleFunc("POST /v1/incoming", h.receive)
