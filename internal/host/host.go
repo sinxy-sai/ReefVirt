@@ -18,6 +18,7 @@ import (
 )
 
 type Config struct {
+	Pool, PoolID                      string
 	RemoteFile                        string
 	GuestServices                     bool
 	Firmware, Vars                    string
@@ -88,6 +89,9 @@ func validate(d Definition) error {
 	return nil
 }
 func Open(cfg Config) (*Host, error) {
+	if err := cfg.checkPool(); err != nil {
+		return nil, err
+	}
 	if cfg.Accel == "" {
 		cfg.Accel = "auto"
 	}
@@ -211,6 +215,8 @@ func (h *Host) checkImage(d Definition) error {
 }
 
 type Report struct {
+	Pool      string   `json:"pool,omitempty"`
+	PoolID    string   `json:"poolId,omitempty"`
 	Fabric    string   `json:"fabric,omitempty"`
 	Volumes   []Volume `json:"volumes"`
 	Memory    int      `json:"memoryMiB"`
@@ -242,6 +248,9 @@ func (h *Host) usage() Report {
 }
 func (h *Host) report() Report {
 	r := h.usage()
+	r.Pool = h.Pool
+	r.PoolID = h.PoolID
+	r.Storage = h.diskBudget()
 	r.Images = h.images()
 	if h.lan.fabric != nil {
 		r.Fabric = h.lan.fabric.id
@@ -279,7 +288,7 @@ func (h *Host) define(spec Definition) (*domain, error) {
 	if err := h.checkImage(spec); err != nil {
 		return nil, err
 	}
-	if spec.Memory > h.Memory || h.usage().UsedDisk+spec.Disk > h.Storage {
+	if spec.Memory > h.Memory || h.usage().UsedDisk+spec.Disk > h.diskBudget() {
 		return nil, errors.New("pool capacity exceeded")
 	}
 	d := &domain{View: View{Definition: spec, Created: time.Now().Unix(), State: "stopped"}}
@@ -375,7 +384,7 @@ func (h *Host) checkpoint(d *domain, restore bool) error {
 	if restore && !d.Snapshot {
 		return errors.New("no checkpoint")
 	}
-	if !restore && !d.Snapshot && h.usage().UsedDisk+d.Disk > h.Storage {
+	if !restore && !d.Snapshot && h.usage().UsedDisk+d.Disk > h.diskBudget() {
 		return errors.New("storage pool full")
 	}
 	disk, err := h.lockDisk(d)

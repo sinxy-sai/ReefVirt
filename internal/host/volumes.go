@@ -85,7 +85,7 @@ func writeMetadata(dir, file string, v any) error {
 	return os.Rename(f.Name(), filepath.Join(dir, file))
 }
 func (h *Host) createVolume(v Volume) error {
-	if !v.valid() || v.Attached != "" || h.usage().UsedDisk+v.Disk > h.Storage {
+	if !v.valid() || v.Attached != "" || h.usage().UsedDisk+v.Disk > h.diskBudget() {
 		return errors.New("invalid volume or insufficient space")
 	}
 	for _, other := range h.volumes {

@@ -161,3 +161,7 @@ curl --unix-socket /srv/reef/node-a/reef.sock -d '{"target":"/srv/reef/node-b/re
 ## 跨主机在线迁移
 
 两端以相同路径挂载支持跨主机文件锁和原子 rename 的共享 POSIX 文件系统，状态目录为同一目录下的 node1 与 node2。为两个节点配置相互信任的 remote.peers 和 clients。镜像内容、加速器和外设设置需一致，暂不支持附加数据盘。POST /v1/domains/{id}/migrate 传 `{"target":"peer:node2"}`。节点在 TLS 1.3 管理连接上升级独立的内存流，交接仍以目录原子改名为准。若返回所有权已移动的错误，先核实目标端。仅适用于能在超时时间内传完的小型虚拟机。
+
+## 共享存储池
+
+由管理员在所有节点的 /srv/reef 挂载同一 NFSv4 或内核 CephFS 文件系统，启用分布式锁。确认挂载后仅初始化一次 `printf 'fleet\n' > /srv/reef/.reef-pool`。启动时加 `-state /srv/reef/node1 -pool nfs -pool-id fleet`，CephFS 使用 cephfs。posix 模式只检查标记，适合本机测试。池类型和 ID 随节点清单返回，缺失挂载、错误池和跨池迁移均拒绝。存储额度按节点划分，实际分配受文件系统可用空间限制。需操作者分配配额、配置故障隔离及备份，不在代理中保管挂载密钥。附加卷仍由创建节点独占。

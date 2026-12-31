@@ -21,6 +21,7 @@ import (
 // directory rename commits ownership of disk, snapshot and restart policy.
 // The destination keeps its CPUs paused until that rename is visible.
 type transfer struct {
+	PoolID         string
 	From           string
 	ID             string
 	Marker         string
@@ -116,7 +117,7 @@ func (h *Host) migrate(d *domain, target string) error {
 	if err != nil {
 		return err
 	}
-	request := transfer{filepath.Base(h.Root), d.ID, filepath.Base(marker.Name()), d.Accelerator, kernel, initrd}
+	request := transfer{h.PoolID, filepath.Base(h.Root), d.ID, filepath.Base(marker.Name()), d.Accelerator, kernel, initrd}
 	payload, _ := json.Marshal(request)
 	client := http.Client{Timeout: 38 * time.Second, Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", target)
@@ -219,6 +220,9 @@ func (h *Host) receive(w http.ResponseWriter, r *http.Request) {
 	}
 }
 func (h *Host) accept(ctx context.Context, req transfer, send func(message) error) error {
+	if h.checkPool() != nil || req.PoolID != h.PoolID {
+		return errors.New("incompatible storage pool")
+	}
 	from := filepath.Join(filepath.Dir(h.Root), req.From)
 	src := filepath.Join(from, req.ID)
 	dst := h.path(req.ID, "")
