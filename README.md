@@ -171,3 +171,7 @@ curl --unix-socket /srv/reef/node-a/reef.sock -d '{"target":"/srv/reef/node-b/re
 x86 实例支持最多八块数据卷，按卷 ID 排序，客机应按文件系统 UUID 挂载。传统 attach/detach 仍限停机。运行时 POST /v1/volumes/{id}/hot-attach 或 hot-detach，正文 `{"instance":"vm1"}`，需要客机 PCI 热插拔支持，分离前请在客机卸载。未确认的卸载保留卷，停机后可重新处理。
 
 运行中 x86 的 snapshot 通过 QMP 全量备份系统盘生成单个可恢复检查点，恢复需停机。另可指定 `-backups /private/export` 后执行 reefctl backup ID 生成带时间戳的独立 RAW 镜像，按系统盘重新导入。均为崩溃一致性，不含内存和数据盘。同步等待任务期间控制操作可能超时，先核对文件或实例状态，勿盲目重试。
+
+## Linux 资源限制
+
+按需使用 `-cgroup-root /sys/fs/cgroup/reef` 指定已委派并开启 cpu、memory、pids 控制器的 cgroup v2 子树。每次启动以 clone3 直接加入新组，按 vCPU 限 CPU 时间、按客机内存加 256 MiB 限制内存，禁止交换并限制任务数。启动失败或退出后清理空组。可另外指定 `-private-ns` 隔离 PID、IPC、UTS 和挂载命名空间，需系统授权。配置后缺少内核支持或权限会拒绝启动。仍共享文件系统内容、网络和服务账号，不能代替面向不可信镜像的完整沙箱。

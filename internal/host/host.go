@@ -18,6 +18,8 @@ import (
 )
 
 type Config struct {
+	CgroupRoot                        string
+	PrivateNS                         bool
 	BackupDir                         string
 	Pool, PoolID                      string
 	RemoteFile                        string
@@ -90,6 +92,9 @@ func validate(d Definition) error {
 	return nil
 }
 func Open(cfg Config) (*Host, error) {
+	if e := checkDelegation(cfg.CgroupRoot); e != nil {
+		return nil, e
+	}
 	if err := cfg.checkPool(); err != nil {
 		return nil, err
 	}
