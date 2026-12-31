@@ -17,22 +17,25 @@ import (
 )
 
 type Config struct {
-	Zone                              string
-	VCPUs                             int
-	LocalDHCP                         bool
-	PolicyFile                        string
-	Jail                              bool
-	RequireEpoch                      bool
-	CgroupRoot                        string
-	PrivateNS                         bool
-	BackupDir                         string
-	Pool, PoolID                      string
-	RemoteFile                        string
-	GuestServices                     bool
-	Firmware, Vars                    string
-	Fabric, Mesh                      string
-	Root, Images, Binary, QEMU, Accel string
-	Memory, Slots, Storage            int
+	CPUModel, Machine, PinCPUs, HugePages string
+	Nodes, IOPS                           int
+	MigrationTimeout                      time.Duration
+	Zone                                  string
+	VCPUs                                 int
+	LocalDHCP                             bool
+	PolicyFile                            string
+	Jail                                  bool
+	RequireEpoch                          bool
+	CgroupRoot                            string
+	PrivateNS                             bool
+	BackupDir                             string
+	Pool, PoolID                          string
+	RemoteFile                            string
+	GuestServices                         bool
+	Firmware, Vars                        string
+	Fabric, Mesh                          string
+	Root, Images, Binary, QEMU, Accel     string
+	Memory, Slots, Storage                int
 }
 type Definition struct {
 	RequireKVM  bool     `json:"requireKVM,omitempty"`
@@ -120,6 +123,9 @@ func Open(cfg Config) (*Host, error) {
 	}
 	if cfg.Accel != "auto" && cfg.Accel != "tcg" && cfg.Accel != "kvm" {
 		return nil, errors.New("invalid accelerator")
+	}
+	if err := cfg.profileDefaults(); err != nil {
+		return nil, err
 	}
 	if cfg.VCPUs < 0 || cfg.Zone != "" && !name.MatchString(cfg.Zone) || cfg.Slots < 1 || cfg.Memory < 2 || cfg.Storage < 1 {
 		return nil, errors.New("invalid pool capacity")

@@ -22,6 +22,7 @@ import (
 // directory rename commits ownership of disk, snapshot and restart policy.
 // The destination keeps its CPUs paused until that rename is visible.
 type transfer struct {
+	Profile        compatibility
 	PoolID         string
 	From           string
 	ID             string
@@ -58,8 +59,8 @@ func (h *Host) fingerprints(d *domain, dir string) (string, string, error) {
 	initrd, err := digest(filepath.Join(h.Images, d.initrd()))
 	return kernel, initrd, err
 }
-func (m *monitor) waitTransfer(ctx context.Context) error {
-	end := time.Now().Add(23 * time.Second)
+func (m *monitor) waitTransfer(ctx context.Context, timeout time.Duration) error {
+	end := time.Now().Add(timeout)
 	for time.Now().Before(end) {
 		var reply struct {
 			Status string
@@ -124,9 +125,13 @@ func (h *Host) migrate(d *domain, target string) error {
 	if err != nil {
 		return err
 	}
-	request := transfer{h.PoolID, filepath.Base(h.Root), d.ID, filepath.Base(marker.Name()), d.Accelerator, kernel, initrd}
+	profile, err := h.compatibility(d)
+	if err != nil {
+		return err
+	}
+	request := transfer{profile, h.PoolID, filepath.Base(h.Root), d.ID, filepath.Base(marker.Name()), d.Accelerator, kernel, initrd}
 	payload, _ := json.Marshal(request)
-	client := http.Client{Timeout: 38 * time.Second, Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+	client := http.Client{Timeout: h.MigrationTimeout + 30*time.Second, Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", target)
 	}}}
 	url := "http://reef/v1/incoming"
@@ -151,7 +156,7 @@ func (h *Host) migrate(d *domain, target string) error {
 	}
 	defer res.Body.Close()
 	dec := json.NewDecoder(io.LimitReader(res.Body, 8192))
-	if err = expect(dec, "ready"); err != nil {
+	if err = expect(dec, "profile-ready"); err != nil {
 		return err
 	}
 	monitor := d.proc.qmp
@@ -167,7 +172,7 @@ func (h *Host) migrate(d *domain, target string) error {
 	if err = monitor.run("migrate", map[string]string{"uri": uri}, nil); err != nil {
 		return err
 	}
-	if err = monitor.waitTransfer(context.Background()); err != nil {
+	if err = monitor.waitTransfer(context.Background(), h.MigrationTimeout); err != nil {
 		_ = monitor.run("migrate_cancel", nil, nil)
 		var state struct{ Running bool }
 		if monitor.run("query-status", nil, &state) != nil || !state.Running {
@@ -293,6 +298,10 @@ func (h *Host) accept(ctx context.Context, req transfer, send func(message) erro
 			h.stop(d)
 		}
 	}()
+	profile, e := h.compatibility(d)
+	if e != nil || profile != req.Profile {
+		return errors.New("QEMU version, firmware or virtual hardware differs")
+	}
 	if d.Accelerator != req.Accel {
 		return errors.New("accelerator differs")
 	}
@@ -302,10 +311,10 @@ func (h *Host) accept(ctx context.Context, req transfer, send func(message) erro
 	if err = m.run("migrate-incoming", map[string]string{"uri": "unix:" + sock}, nil); err != nil {
 		return err
 	}
-	if err = send(message{Stage: "ready"}); err != nil {
+	if err = send(message{Stage: "profile-ready"}); err != nil {
 		return err
 	}
-	if err = m.waitTransfer(ctx); err != nil {
+	if err = m.waitTransfer(ctx, h.MigrationTimeout); err != nil {
 		return err
 	}
 	var state struct{ Running bool }

@@ -187,6 +187,10 @@ func (h *Host) boot(d *domain, dir string, incoming bool) error {
 	if vol != "" && !h.validVolume(h.volumes[vol]) {
 		return errors.New("invalid data volume")
 	}
+	hardware, err := h.hardwareArgs(d)
+	if err != nil {
+		return err
+	}
 	control, child, err := controlPair()
 	if err != nil {
 		return err
@@ -214,7 +218,12 @@ func (h *Host) boot(d *domain, dir string, incoming bool) error {
 		disk = "/proc/self/cwd/disk.raw"
 	}
 	args := []string{"--managed", "--memory", fmt.Sprint(d.Memory), "--disk", disk, "--net-fd", "3", "--control-fd", "4"}
-	args = append(args, h.bootArgs(d, dir)...)
+	args = append(args, hardware...)
+	mediaDir := dir
+	if incoming {
+		mediaDir = "/proc/self/cwd"
+	}
+	args = append(args, h.bootArgsAt(d, dir, mediaDir)...)
 	if vol != "" && !d.x86() {
 		args = append(args, "--data-disk", h.volumePath(vol, "disk.raw"))
 	}

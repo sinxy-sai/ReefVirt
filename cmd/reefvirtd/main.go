@@ -24,6 +24,13 @@ func absolute(s string) string {
 }
 func main() {
 	var c host.Config
+	flag.StringVar(&c.CPUModel, "cpu-model", "qemu64", "guest CPU model")
+	flag.StringVar(&c.Machine, "machine", "pc", "PC machine version")
+	flag.StringVar(&c.PinCPUs, "pin-cpus", "", "physical CPUs available to each x86 process")
+	flag.StringVar(&c.HugePages, "hugepages", "", "hugetlbfs directory")
+	flag.IntVar(&c.Nodes, "numa-nodes", 1, "guest NUMA nodes")
+	flag.IntVar(&c.IOPS, "disk-iops", 0, "maximum guest system disk IOPS")
+	flag.DurationVar(&c.MigrationTimeout, "migration-timeout", 23*time.Second, "QEMU transfer timeout, 20s to 4m")
 	flag.StringVar(&c.Zone, "zone", "", "availability zone")
 	flag.IntVar(&c.VCPUs, "vcpus", 0, "CPU allocation budget (zero means unlimited)")
 	flag.BoolVar(&c.LocalDHCP, "local-dhcp", false, "answer leases directly on guest ports")

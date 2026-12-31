@@ -50,6 +50,12 @@ func TestRemoteMigration(t *testing.T) {
 	until(t, a, "pc", "GUEST-READY")
 	call(t, a, "POST", "domains/pc/console", `{"text":"echo sentinel >/tmp/persist; echo done-$((200+23))\r"}`, 200)
 	until(t, a, "pc", "done-223")
+	b.CPUModel = "max"
+	call(t, a, "POST", "domains/pc/migrate", `{"target":"peer:node2"}`, 409)
+	call(t, a, "GET", "domains/pc", "", 200)
+	b.mu.Lock()
+	b.CPUModel = "qemu64"
+	b.mu.Unlock()
 	call(t, a, "POST", "domains/pc/migrate", `{"target":"peer:node2"}`, 200)
 	call(t, a, "GET", "domains/pc", "", 404)
 	call(t, b, "POST", "domains/pc/console", `{"text":"cat /tmp/persist\r"}`, 200)
