@@ -222,11 +222,12 @@ func (h *Host) boot(d *domain, dir string, incoming bool) error {
 	d.log.data = nil
 	d.log.mu.Unlock()
 	d.log.Write([]byte("\n--- boot ---\n"))
-	err = cmd.Start()
+	cleanup, err := h.confinedStart(cmd, d)
 	// Drop our copy before reading. Otherwise a failed exec or boot never
 	// delivers EOF to the host.
 	child.Close()
 	if err != nil {
+		cleanup()
 		stdin.Close()
 		h.lan.detach(port)
 		return err
@@ -249,6 +250,7 @@ func (h *Host) boot(d *domain, dir string, incoming bool) error {
 		stdin.Close()
 		cmd.Process.Kill()
 		cmd.Wait()
+		cleanup()
 		h.lan.detach(port)
 		d.State = "error"
 		d.Started = 0
@@ -264,6 +266,7 @@ func (h *Host) boot(d *domain, dir string, incoming bool) error {
 	go p.pump(stdin)
 	go func() {
 		p.err = cmd.Wait()
+		cleanup()
 		p.control.Close()
 		h.lan.detach(port)
 		close(p.done)

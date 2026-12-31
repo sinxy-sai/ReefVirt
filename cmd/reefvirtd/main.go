@@ -41,6 +41,8 @@ func main() {
 	flag.StringVar(&c.Pool, "pool", "local", "local, nfs, cephfs or posix")
 	flag.StringVar(&c.PoolID, "pool-id", "", "expected .reef-pool identity")
 	flag.StringVar(&c.BackupDir, "backups", "", "private absolute path for raw exports")
+	flag.StringVar(&c.CgroupRoot, "cgroup-root", "", "delegated cgroup v2 subtree")
+	flag.BoolVar(&c.PrivateNS, "private-ns", false, "isolate guest PID, IPC, UTS and mount namespaces")
 	flag.Parse()
 	if c.Firmware != "" && c.Vars != "" {
 		c.Firmware = absolute(c.Firmware)
