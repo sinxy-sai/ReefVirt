@@ -243,3 +243,14 @@ remote 中 peers 对应的证书仅可访问迁移和心跳接口。可将 clien
 节点名为状态目录末级名称，-storage 不得高于对应预算。各分区之和加预留不得超过限制，限制不能超过挂载文件系统的总容量。代理拒绝清单变更后的常规管理操作。调整时先暂停所有分配并协调重启。该预算仅覆盖托管磁盘、卷与快照。外部备份、镜像和其他进程的写入需另设配额并监视实际剩余空间。
 
 热挂载和卸载会先写 attachment.json。设备变更或元数据落盘无法确认时冻结卷变更与启动，待冷重启后按 volume.json 的提交结果重新构建设备。若日志与登记状态冲突，先人工核对磁盘归属。重启运行时前请先安排停机或迁出。
+
+### 校验签名镜像清单
+
+在可信发布机生成 UTF-8 JSON 文件 images.json，格式为 {"version":1,"images":{"os.raw":"完整的小写 SHA-256"}}。直启 pc.x86 时还要登记 pc.initrd。使用已有 Ed25519 发布密钥签署原始字节。
+
+```sh
+openssl pkeyutl -sign -rawin -inkey release.key -in images.json -out images.json.sig
+openssl pkey -in release.key -pubout -out release.pub
+```
+
+仅分发清单、签名和可信公钥。代理增加 -catalog /etc/reef/images.json -catalog-key /etc/reef/release.pub 后，启动时验签，导入时比对摘要，创建实例及启动仍需外部介质的实例时核验文件，包括直接引导的初始内存盘。已转换的独立系统盘由实例自行修改。清单只控制初始来源，不能替代磁盘备份或客户机安全启动。保持镜像目录仅允许运维写入，轮换清单时保留现存实例引用的版本。

@@ -24,6 +24,8 @@ func absolute(s string) string {
 }
 func main() {
 	var c host.Config
+	flag.StringVar(&c.Catalog, "catalog", "", "signed image manifest path")
+	flag.StringVar(&c.CatalogKey, "catalog-key", "", "trusted Ed25519 public key PEM")
 	flag.BoolVar(&c.RequireCapacity, "require-capacity", false, "require shared pool capacity manifest")
 	flag.StringVar(&c.CPUModel, "cpu-model", "qemu64", "guest CPU model")
 	flag.StringVar(&c.Machine, "machine", "pc", "PC machine version")

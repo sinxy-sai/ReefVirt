@@ -17,6 +17,7 @@ import (
 )
 
 type Config struct {
+	Catalog, CatalogKey                   string
 	RequireCapacity                       bool
 	capacityHash                          [32]byte
 	allocation                            allocation
@@ -79,6 +80,8 @@ type domain struct {
 	log      console
 }
 type Host struct {
+	trusted       map[string]string
+	catalogID     string
 	filters       map[string]networkPolicy
 	epoch         uint64
 	faults        []string
@@ -158,6 +161,10 @@ func Open(cfg Config) (*Host, error) {
 	} else if !os.IsNotExist(e) {
 		lock.Close()
 		return nil, e
+	}
+	if err = h.loadCatalog(); err != nil {
+		lock.Close()
+		return nil, err
 	}
 	if err = h.loadPolicy(); err != nil {
 		lock.Close()
@@ -241,6 +248,9 @@ func (h *Host) images() []string {
 	list := []string{}
 	entries, _ := os.ReadDir(h.Images)
 	for _, e := range entries {
+		if h.trusted != nil && h.trusted[e.Name()] == "" {
+			continue
+		}
 		if imageName.MatchString(e.Name()) && e.Type().IsRegular() {
 			if (Definition{Image: e.Name()}).x86() && h.checkImage(Definition{Image: e.Name(), Memory: 512}) != nil {
 				continue
@@ -273,6 +283,7 @@ func (h *Host) checkImage(d Definition) error {
 }
 
 type Report struct {
+	CatalogID    string   `json:"catalogSHA256,omitempty"`
 	PoolLimit    int64    `json:"poolLimitMiB,omitempty"`
 	PoolReserved int64    `json:"poolReserveMiB,omitempty"`
 	PoolAssigned int64    `json:"poolAssignedMiB,omitempty"`
@@ -319,6 +330,7 @@ func (h *Host) usage() Report {
 }
 func (h *Host) report() Report {
 	r := h.usage()
+	r.CatalogID = h.catalogID
 	r.Zone = h.Zone
 	r.KVM = h.kvm()
 	r.CPU = h.VCPUs

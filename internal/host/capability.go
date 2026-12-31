@@ -18,6 +18,9 @@ func (h *Host) kvm() bool {
 	return true
 }
 func (h *Host) verifySource(d Definition) error {
+	if h.trusted != nil {
+		return h.verifyCatalog(d)
+	}
 	if d.ImageDigest == "" {
 		return nil
 	}

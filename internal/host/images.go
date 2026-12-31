@@ -42,6 +42,10 @@ func (h *Host) importImage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"incomplete image or size outside accepted range"}`, 400)
 		return
 	}
+	if h.trusted != nil && h.trusted[name] != hex.EncodeToString(sum.Sum(nil)) {
+		http.Error(w, `{"error":"signed catalog mismatch"}`, 409)
+		return
+	}
 	if expect := r.Header.Get("X-Shoal-Image-SHA256"); expect != "" && expect != hex.EncodeToString(sum.Sum(nil)) {
 		http.Error(w, `{"error":"image digest mismatch"}`, 409)
 		return
@@ -63,6 +67,10 @@ func (h *Host) importImage(w http.ResponseWriter, r *http.Request) {
 func (h *Host) exportImage(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if !imageName.MatchString(name) && !initrdName.MatchString(name) {
+		http.NotFound(w, r)
+		return
+	}
+	if h.trusted != nil && h.trusted[name] == "" {
 		http.NotFound(w, r)
 		return
 	}
