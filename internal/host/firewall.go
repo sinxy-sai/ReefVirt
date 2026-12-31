@@ -23,12 +23,14 @@ type networkPolicy struct {
 	BytesPerSecond int64
 }
 type portGuard struct {
-	policy networkPolicy
-	ip     netip.Addr
-	mac    [6]byte
-	mu     sync.Mutex
-	window time.Time
-	used   [2]int64
+	lan     *lanSpec
+	enforce bool
+	policy  networkPolicy
+	ip      netip.Addr
+	mac     [6]byte
+	mu      sync.Mutex
+	window  time.Time
+	used    [2]int64
 }
 
 func (h *Host) loadPolicy() error {
@@ -59,19 +61,22 @@ func (h *Host) loadPolicy() error {
 	return nil
 }
 func (h *Host) guard(d Definition) (*portGuard, error) {
-	if h.filters == nil {
+	if d.LAN != nil && (!h.LocalDHCP || !d.LAN.valid(d.FixedIP)) {
+		return nil, errors.New("invalid local lease")
+	}
+	if h.filters == nil && d.LAN == nil {
 		return nil, nil
 	}
 	p, ok := h.filters[d.Project+"/"+d.Network]
 	ip, e := netip.ParseAddr(d.FixedIP)
-	if !d.x86() || !ok || e != nil || !ip.Is4() || !ip.IsPrivate() {
+	if !d.x86() || !ok && h.filters != nil || e != nil || !ip.Is4() || !ip.IsPrivate() {
 		return nil, errors.New("port policy requires an enrolled IPv4 subnet and x86 guest")
 	}
 	sum := sha256.Sum256([]byte(d.Project + "/" + d.ID))
-	return &portGuard{ip: ip, policy: p, mac: [6]byte{0x52, 0x54, 0, sum[0], sum[1], sum[2]}}, nil
+	return &portGuard{lan: d.LAN, enforce: h.filters != nil, ip: ip, policy: p, mac: [6]byte{0x52, 0x54, 0, sum[0], sum[1], sum[2]}}, nil
 }
 func (g *portGuard) allow(b []byte, out bool) bool {
-	if g == nil {
+	if g == nil || !g.enforce {
 		return true
 	}
 	if len(b) < 14 || out && !bytes.Equal(b[6:12], g.mac[:]) {

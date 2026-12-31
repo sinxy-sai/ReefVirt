@@ -17,6 +17,9 @@ import (
 )
 
 type Config struct {
+	Zone                              string
+	VCPUs                             int
+	LocalDHCP                         bool
 	PolicyFile                        string
 	Jail                              bool
 	RequireEpoch                      bool
@@ -32,17 +35,20 @@ type Config struct {
 	Memory, Slots, Storage            int
 }
 type Definition struct {
-	FixedIP string `json:"fixedIP,omitempty"`
-	UEFI    bool   `json:"uefi,omitempty"`
-	Seed    *Seed  `json:"seed,omitempty"`
-	CPUs    int    `json:"cpus,omitempty"`
-	ID      string `json:"id"`
-	Project string `json:"project"`
-	Name    string `json:"name"`
-	Image   string `json:"image"`
-	Network string `json:"network"`
-	Memory  int    `json:"memoryMiB"`
-	Disk    int    `json:"diskMiB"`
+	RequireKVM  bool     `json:"requireKVM,omitempty"`
+	ImageDigest string   `json:"imageSHA256,omitempty"`
+	LAN         *lanSpec `json:"lan,omitempty"`
+	FixedIP     string   `json:"fixedIP,omitempty"`
+	UEFI        bool     `json:"uefi,omitempty"`
+	Seed        *Seed    `json:"seed,omitempty"`
+	CPUs        int      `json:"cpus,omitempty"`
+	ID          string   `json:"id"`
+	Project     string   `json:"project"`
+	Name        string   `json:"name"`
+	Image       string   `json:"image"`
+	Network     string   `json:"network"`
+	Memory      int      `json:"memoryMiB"`
+	Disk        int      `json:"diskMiB"`
 }
 type View struct {
 	Ingress     *Ingress `json:"ingress,omitempty"`
@@ -115,7 +121,7 @@ func Open(cfg Config) (*Host, error) {
 	if cfg.Accel != "auto" && cfg.Accel != "tcg" && cfg.Accel != "kvm" {
 		return nil, errors.New("invalid accelerator")
 	}
-	if cfg.Slots < 1 || cfg.Memory < 2 || cfg.Storage < 1 {
+	if cfg.VCPUs < 0 || cfg.Zone != "" && !name.MatchString(cfg.Zone) || cfg.Slots < 1 || cfg.Memory < 2 || cfg.Storage < 1 {
 		return nil, errors.New("invalid pool capacity")
 	}
 	if err := os.MkdirAll(cfg.Root, 0700); err != nil {
@@ -246,6 +252,12 @@ func (h *Host) checkImage(d Definition) error {
 }
 
 type Report struct {
+	Zone        string   `json:"zone,omitempty"`
+	KVM         bool     `json:"kvm,omitempty"`
+	CPU         int      `json:"vcpus,omitempty"`
+	UsedCPU     int      `json:"usedVcpus,omitempty"`
+	LocalDHCP   bool     `json:"localDHCP,omitempty"`
+	DigestCheck bool     `json:"digestCheck"`
 	PortFilter  bool     `json:"portFilter,omitempty"`
 	Maintenance bool     `json:"maintenance,omitempty"`
 	Faults      []string `json:"faults,omitempty"`
@@ -275,6 +287,7 @@ func (h *Host) usage() Report {
 		}
 		if d.proc != nil {
 			r.UsedRAM += d.Memory
+			r.UsedCPU += max(1, d.CPUs)
 			r.UsedSlots++
 		}
 	}
@@ -282,6 +295,11 @@ func (h *Host) usage() Report {
 }
 func (h *Host) report() Report {
 	r := h.usage()
+	r.Zone = h.Zone
+	r.KVM = h.kvm()
+	r.CPU = h.VCPUs
+	r.LocalDHCP = h.LocalDHCP
+	r.DigestCheck = true
 	r.PortFilter = h.filters != nil
 	r.Maintenance = h.maintenance
 	r.Faults = h.faults
@@ -333,6 +351,12 @@ func (h *Host) define(spec Definition) (*domain, error) {
 	}
 	if err := h.checkImage(spec); err != nil {
 		return nil, err
+	}
+	if err := h.verifySource(spec); err != nil {
+		return nil, err
+	}
+	if spec.RequireKVM && (!spec.x86() || !h.kvm()) {
+		return nil, errors.New("KVM unavailable")
 	}
 	if spec.Memory > h.Memory || h.usage().UsedDisk+spec.Disk > h.diskBudget() {
 		return nil, errors.New("pool capacity exceeded")

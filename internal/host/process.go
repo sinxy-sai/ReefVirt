@@ -89,6 +89,11 @@ func (b *bridge) forward(p *port) {
 		if !p.guard.allow(buf[:n], true) {
 			continue
 		}
+		if reply := p.guard.dhcp(buf[:n]); reply != nil {
+			p.conn.SetWriteDeadline(time.Now().Add(50 * time.Millisecond))
+			p.conn.Write(reply)
+			continue
+		}
 		p.tx.Add(uint64(n))
 		b.deliver(p, p.segment, buf[:n])
 		if b.mesh != nil {
@@ -175,7 +180,7 @@ func (h *Host) boot(d *domain, dir string, incoming bool) error {
 		return err
 	}
 	r := h.usage()
-	if r.UsedRAM+d.Memory > r.Memory || r.UsedSlots >= r.Slots {
+	if h.VCPUs > 0 && r.UsedCPU+d.CPUs > h.VCPUs || r.UsedRAM+d.Memory > r.Memory || r.UsedSlots >= r.Slots {
 		return errors.New("compute pool full")
 	}
 	vol := h.attached(d.ID)
@@ -220,8 +225,12 @@ func (h *Host) boot(d *domain, dir string, incoming bool) error {
 		if h.GuestServices {
 			args = append(args, "--vnc", filepath.Join(dir, "display.sock"), "--guest-agent", filepath.Join(dir, "qga.sock"))
 		}
+		accel := h.Accel
+		if d.RequireKVM {
+			accel = "kvm"
+		}
 		mac := sha256.Sum256([]byte(d.Project + "/" + d.ID))
-		args = append(args, "--arch", "x86_64", "--qemu", h.QEMU, "--cpus", fmt.Sprint(d.CPUs), "--accel", h.Accel, "--mac", fmt.Sprintf("52:54:00:%02x:%02x:%02x", mac[0], mac[1], mac[2]))
+		args = append(args, "--arch", "x86_64", "--qemu", h.QEMU, "--cpus", fmt.Sprint(d.CPUs), "--accel", accel, "--mac", fmt.Sprintf("52:54:00:%02x:%02x:%02x", mac[0], mac[1], mac[2]))
 	}
 	if strings.HasSuffix(d.Image, ".linux") {
 		args = append(args, "--bootargs", "console=ttyS0 rdinit=/bin/sh")

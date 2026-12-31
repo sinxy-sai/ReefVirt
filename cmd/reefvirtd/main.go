@@ -24,6 +24,9 @@ func absolute(s string) string {
 }
 func main() {
 	var c host.Config
+	flag.StringVar(&c.Zone, "zone", "", "availability zone")
+	flag.IntVar(&c.VCPUs, "vcpus", 0, "CPU allocation budget (zero means unlimited)")
+	flag.BoolVar(&c.LocalDHCP, "local-dhcp", false, "answer leases directly on guest ports")
 	flag.StringVar(&c.PolicyFile, "lan-policy", "", "per-network IPv4 and MAC filters")
 	flag.BoolVar(&c.Jail, "jail", false, "require bubblewrap, isolated networking and cgroup limits")
 	flag.BoolVar(&c.RequireEpoch, "require-epoch", false, "require monotonic controller revision for writes")

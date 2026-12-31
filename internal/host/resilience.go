@@ -68,7 +68,10 @@ func needsSource(d Definition, dir string) bool {
 }
 func (h *Host) bootMedia(d Definition, dir string) error {
 	if needsSource(d, dir) {
-		return h.checkImage(d)
+		if e := h.checkImage(d); e != nil {
+			return e
+		}
+		return h.verifySource(d)
 	}
 	if h.QEMU == "" {
 		return errors.New("QEMU unavailable")

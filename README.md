@@ -213,3 +213,9 @@ remote 中 peers 对应的证书仅可访问迁移和心跳接口。可将 clien
 ```
 
 -jail 是另一个可选的受限配置。依赖 bwrap、用户命名空间、已委派 cgroup v2、上面的端口规则和支持 --sandbox 的 MinnowVM。为每台客机创建独立命名空间，挂入只读系统工具、指定镜像和该客机专用磁盘，运行 QEMU seccomp。状态与私有资料必须放在 /usr、/lib、/lib64 以外。仅用于已验证的受信任主机，先行验收设备可见性、特权边界与资源上限。此模式禁用宿主端口转发、图形与客机代理套接字、热挂载、在线备份和热迁移。普通模式的浮动 IP 需要独立过滤。尚未在受委派的生产宿主验收。
+
+### 节点能力、分布式 DHCP 和镜像复制
+
+-zone 指定可用区，-vcpus 指定运行实例的 vCPU 总上限。requireKVM 规格只在有权限打开 KVM 的 QEMU 节点上启动，强制使用 KVM。镜像可通过管理通道 GET /v1/images/{name} 流式读取。PUT 可传 X-Shoal-Image-SHA256 在发布前核验摘要。定义中的 imageSHA256 会在创建时核对，直接内核启动还会在引导前核对主镜像。
+
+启用 -local-dhcp 后代理可在每台客机端口本地应答对应固定地址的 DHCP Discover 和 Request。实例定义需由控制器携带 fixedIP 和 lan 的 CIDR、Gateway、DNS。全网统一使用此模式时不需要通过 mesh 转发 DHCP 请求。请避免在同一网段同时运行多个地址分配服务。IPv4 网关和 DNS 服务仍需单独部署。

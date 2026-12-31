@@ -15,6 +15,7 @@ func (h *Host) Handler() http.Handler {
 	m.HandleFunc("POST /v1/reservations/{reservation}/cancel", h.handle)
 	m.HandleFunc("POST /v1/memory/{marker}", h.memory)
 	m.HandleFunc("GET /v1/heartbeat", h.heartbeat)
+	m.HandleFunc("GET /v1/images/{name}", h.exportImage)
 	m.HandleFunc("PUT /v1/images/{name}", h.importImage)
 	m.HandleFunc("POST /v1/incoming", h.receive)
 	for _, pattern := range []string{"POST /v1/volumes", "POST /v1/volumes/{id}/{action}", "DELETE /v1/volumes/{id}", "GET /v1/host", "POST /v1/domains", "GET /v1/domains/{id}", "DELETE /v1/domains/{id}", "GET /v1/domains/{id}/console", "POST /v1/domains/{id}/{action}"} {
