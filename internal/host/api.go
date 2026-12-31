@@ -75,6 +75,9 @@ func (h *Host) route(r *http.Request, b []byte) (any, int, error) {
 		}
 		return struct{}{}, 200, nil
 	case "POST":
+		if op == "shutdown" || op == "display" || strings.HasPrefix(op, "guest-") {
+			return h.guest(d, op)
+		}
 		if op == "ingress" {
 			var request struct {
 				Ingress *Ingress `json:"ingress"`

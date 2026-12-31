@@ -141,3 +141,9 @@ curl --unix-socket /srv/reef/node-a/reef.sock -d '{"target":"/srv/reef/node-b/re
 ## x86 系统盘
 
 使用新版 MinnowVM。节点启动参数示例 `-qemu qemu-system-x86_64 -memory 16384 -storage 204800 -uefi-code /usr/share/OVMF/OVMF_CODE_4M.fd -uefi-vars /usr/share/OVMF/OVMF_VARS_4M.fd`。上传可信独立的 .raw、.qcow2 或 .iso 文件（最大 64 GiB），按原 API 定义实例，支持 1–16 vCPU、128–16384 MiB 内存、最大 2 TiB 系统盘，受池容量限制。可传 `"uefi":true`。QCOW2 用 qemu-img 转换成独立稀疏 RAW，拒绝缩小和外部数据源。ISO 安装后停机 POST /v1/domains/{id}/eject。可选 seed 对象含 sshKey、userData、networkConfig，依赖 genisoimage。种子光盘含明文初始化数据，避免写入长期凭据。大镜像转换期间节点会串行等待，请预留时间及空间。
+
+## 客机服务
+
+`reefctl shutdown ID` 发送 ACPI 电源键，HTTP 202 表示已请求，请轮询状态。客机必须响应电源事件，超时不会自动强制关闭。原 stop、restart 仍会强制结束进程。
+
+在新版 MinnowVM 上按需启用 `reefvirtd -guest-services`。新启动的 x86 实例可用 `reefctl display ID` 查询私有 VNC Unix 套接字，用支持 Unix 的 VNC 客户端连接，严禁公开转发。客机安装并启动 qemu-guest-agent 后可用 guest-ping、guest-os、guest-network。使用 POST /v1/domains/{id}/{操作名} 访问同一组命令。迁移两端使用相同的设备设置。

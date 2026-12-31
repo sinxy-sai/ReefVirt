@@ -36,6 +36,7 @@ func main() {
 	flag.IntVar(&c.Slots, "slots", 8, "active machines")
 	flag.StringVar(&c.Firmware, "uefi-code", "", "OVMF code")
 	flag.StringVar(&c.Vars, "uefi-vars", "", "OVMF variables template")
+	flag.BoolVar(&c.GuestServices, "guest-services", false, "private VNC and QEMU guest agent sockets")
 	flag.Parse()
 	if c.Firmware != "" && c.Vars != "" {
 		c.Firmware = absolute(c.Firmware)

@@ -18,6 +18,7 @@ import (
 )
 
 type Config struct {
+	GuestServices                     bool
 	Firmware, Vars                    string
 	Fabric, Mesh                      string
 	Root, Images, Binary, QEMU, Accel string

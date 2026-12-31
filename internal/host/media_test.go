@@ -68,3 +68,12 @@ func TestProvisionTools(t *testing.T) {
 		t.Fatal("seed handling")
 	}
 }
+
+func TestGuestServices(t *testing.T) {
+	c := config(t)
+	h := serve(t, c)
+	call(t, h, "POST", "domains", spec("a", "p", "test.bin"), 201)
+	for _, op := range []string{"shutdown", "guest-ping", "guest-exec", "display"} {
+		call(t, h, "POST", "domains/a/"+op, "", 409)
+	}
+}
