@@ -197,6 +197,9 @@ func (h *Host) boot(d *domain, dir string, incoming bool) error {
 		args = append(args, "--incoming")
 	}
 	if d.x86() {
+		if h.GuestServices {
+			args = append(args, "--vnc", filepath.Join(dir, "display.sock"), "--guest-agent", filepath.Join(dir, "qga.sock"))
+		}
 		mac := sha256.Sum256([]byte(d.Project + "/" + d.ID))
 		args = append(args, "--arch", "x86_64", "--qemu", h.QEMU, "--cpus", fmt.Sprint(d.CPUs), "--accel", h.Accel, "--mac", fmt.Sprintf("52:54:00:%02x:%02x:%02x", mac[0], mac[1], mac[2]))
 	}
