@@ -157,3 +157,7 @@ curl --unix-socket /srv/reef/node-a/reef.sock -d '{"target":"/srv/reef/node-b/re
 ```
 
 控制器按节点名验证服务器，节点仅允许已登记 DNS SAN 的管理客户端。所有获准客户端都有完整的主机管理权限，限可信管理网。节点名必须与状态目录末级相同。GET /v1/heartbeat 返回节点身份、协议版本及服务端时间，供控制器注册校验与存活探测。
+
+## 跨主机在线迁移
+
+两端以相同路径挂载支持跨主机文件锁和原子 rename 的共享 POSIX 文件系统，状态目录为同一目录下的 node1 与 node2。为两个节点配置相互信任的 remote.peers 和 clients。镜像内容、加速器和外设设置需一致，暂不支持附加数据盘。POST /v1/domains/{id}/migrate 传 `{"target":"peer:node2"}`。节点在 TLS 1.3 管理连接上升级独立的内存流，交接仍以目录原子改名为准。若返回所有权已移动的错误，先核实目标端。仅适用于能在超时时间内传完的小型虚拟机。

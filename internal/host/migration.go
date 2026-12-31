@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -93,6 +94,13 @@ func (h *Host) migrate(d *domain, target string) error {
 	if d.State != "running" || d.proc == nil || d.proc.qmp == nil || h.attached(d.ID) != "" {
 		return errors.New("migration requires running x86 without a local volume")
 	}
+	peer, remote := strings.CutPrefix(target, "peer:")
+	if remote {
+		if h.remote == nil || h.remote.Peers[peer] == "" || !name.MatchString(peer) {
+			return errors.New("unknown remote migration peer")
+		}
+		target = filepath.Join(filepath.Dir(h.Root), peer, "reef.sock")
+	}
 	dest := filepath.Dir(target)
 	if !filepath.IsAbs(target) || filepath.Base(target) != "reef.sock" || dest == h.Root || filepath.Dir(dest) != filepath.Dir(h.Root) || !name.MatchString(filepath.Base(dest)) {
 		return errors.New("require a different sibling node")
@@ -113,7 +121,15 @@ func (h *Host) migrate(d *domain, target string) error {
 	client := http.Client{Timeout: 38 * time.Second, Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", target)
 	}}}
-	res, err := client.Post("http://reef/v1/incoming", "application/json", bytes.NewReader(payload))
+	url := "http://reef/v1/incoming"
+	if remote {
+		cfg := h.remote.TLS.Clone()
+		cfg.ServerName = peer
+		client.Transport = &http.Transport{TLSClientConfig: cfg, DisableKeepAlives: true}
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		url = "https://" + h.remote.Peers[peer] + "/v1/incoming"
+	}
+	res, err := client.Post(url, "application/json", bytes.NewReader(payload))
 	if err != nil {
 		return errors.New("destination unavailable")
 	}
@@ -124,6 +140,14 @@ func (h *Host) migrate(d *domain, target string) error {
 	}
 	monitor := d.proc.qmp
 	uri := "unix:" + filepath.Join(dest, request.Marker)
+	if remote {
+		l, path, e := h.tunnel(peer, request.Marker)
+		if e != nil {
+			return e
+		}
+		defer l.Close()
+		uri = "unix:" + path
+	}
 	if err = monitor.run("migrate", map[string]string{"uri": uri}, nil); err != nil {
 		return err
 	}
@@ -173,6 +197,17 @@ func (h *Host) receive(w http.ResponseWriter, r *http.Request) {
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req) != nil || !name.MatchString(req.From) || !name.MatchString(req.ID) || !strings.HasPrefix(req.Marker, ".move-") || !name.MatchString(strings.TrimPrefix(req.Marker, ".move-")) {
 		send(message{Error: "invalid migration request"})
 		return
+	}
+	if r.TLS != nil {
+		if h.remote == nil || h.remote.Peers[req.From] == "" || len(r.TLS.VerifiedChains) == 0 || !slices.Contains(r.TLS.PeerCertificates[0].DNSNames, req.From) {
+			send(message{Error: "migration source identity mismatch"})
+			return
+		}
+		if _, busy := h.tunnels.LoadOrStore(req.Marker, req.From); busy {
+			send(message{Error: "duplicate migration"})
+			return
+		}
+		defer h.tunnels.Delete(req.Marker)
 	}
 	if !h.mu.TryLock() {
 		send(message{Error: "destination busy"})
